@@ -308,10 +308,12 @@ function renderTrend() {
       axisLabel: { color: '#6b7280', fontSize: 10.5 },
       splitLine: { lineStyle: { color: 'rgba(148, 163, 184, 0.14)' } }
     },
+    // 只有一个场次时没有「趋势」可言：换 scatter，从类型上就没有线，
+    // 避免单点被渲染成一条水平直线、被读成「一直稳定在这个分」。
     series: [{
-      type: 'line',
+      type: points.length > 1 ? 'line' : 'scatter',
       data: points.map((p) => p.score),
-      symbol: 'circle', symbolSize: 7,
+      symbol: 'circle', symbolSize: points.length > 1 ? 7 : 9,
       lineStyle: { color: '#3b82f6', width: 2 },
       itemStyle: { color: '#3b82f6', borderColor: '#0d1117', borderWidth: 2 },
       label: { show: true, color: '#e5e7eb', fontSize: 11, position: 'top' }

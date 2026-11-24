@@ -365,4 +365,22 @@ onMounted(async () => {
     transition: none;
   }
 }
+
+/* ---------------- 打印：隐藏实验室的界面 chrome ----------------
+   「打印本页」按钮在圆桌评审的复盘卡弹窗里（ReportCard.vue）。
+   点按钮打印时只上纸卡片内容——那套整页编排由 ReportCard.vue 的全局
+   打印样式负责（body.print-card-only）；这里只负责普通 Ctrl+P 时
+   把实验室自身的容器头、工位切换条、场次选择器藏掉，正文照常打印。 */
+@media print {
+  .lab {
+    margin: 0;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: #ffffff;
+    color: #111827;
+    box-shadow: none;
+  }
+  .lab-head, .lab-tabs, .picker { display: none; }
+}
 </style>
