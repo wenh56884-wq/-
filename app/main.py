@@ -35,6 +35,7 @@ from app.routers import career as career_router
 from app.routers import cert as cert_router
 from app.routers import chat as chat_router
 from app.routers import elective as elective_router
+from app.routers import enterprise as enterprise_router
 from app.routers import exam as exam_router
 from app.routers import export as export_router
 from app.routers import forecast as forecast_router
@@ -184,6 +185,7 @@ def create_app() -> FastAPI:
     app.include_router(forecast_router.router)
     app.include_router(grades_router.router)
     app.include_router(innovation_router.router)
+    app.include_router(enterprise_router.router)
     app.include_router(exam_router.router)
     app.include_router(cert_router.router)
     app.include_router(export_router.router)
