@@ -217,7 +217,11 @@ def score_job(student: Mapping[str, Any], job: Mapping[str, Any]) -> dict[str, A
     tags = [str(t) for t in (job.get("skill_tags") or [])]
 
     major_score, major_reason = major_match_of(student.get("major"), direction)
-    gate = min_gpa_of(job)
+    # 门槛优先用岗位显式给出的值（企业端 JD 解析出的百分制平均分门槛）；
+    # 库内岗位行没有 min_gpa 列，取不到就按「学历+经验」折算，行为不变。
+    gate = to_float(job.get("min_gpa"))
+    if gate is None or gate <= 0:
+        gate = min_gpa_of(job)
     gpa_score, gpa_hit, gpa_gap, _delta = gpa_gate_of(to_float(student.get("gpa")), gate)
     cover_score, skill_hits, skill_gaps = skill_cover_of(
         list(student.get("skills") or []), tags)
