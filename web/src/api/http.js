@@ -58,6 +58,7 @@ export function clearSession() {
   localStorage.removeItem('qh_role')
   localStorage.removeItem('qh_student_no')
   localStorage.removeItem('qh_tenant_id')
+  localStorage.removeItem('qh_enterprise_id')
 }
 
 export function currentRole() {

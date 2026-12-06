@@ -32,7 +32,8 @@ const router = useRouter()
 const canBack = computed(() => window.history.length > 1)
 
 function goHome() {
-  router.push(currentRole() === 'teacher' ? '/teacher' : '/student')
+  const role = currentRole()
+  router.push(role === 'teacher' ? '/teacher' : role === 'enterprise' ? '/enterprise' : '/student')
 }
 
 function goBack() {

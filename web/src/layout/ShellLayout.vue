@@ -103,13 +103,13 @@
           <el-popover placement="bottom-end" :width="222" trigger="click">
             <template #reference>
               <button class="user-btn" type="button" :title="identityText">
-                <span class="user-avatar">{{ role === 'teacher' ? '教' : '学' }}</span>
+                <span class="user-avatar">{{ role === 'teacher' ? '教' : role === 'enterprise' ? '企' : '学' }}</span>
                 <span class="user-name">{{ identityText }}</span>
               </button>
             </template>
             <div class="user-pop">
               <p class="user-pop-name">{{ identityText }}</p>
-              <p class="user-pop-role">{{ role === 'teacher' ? '教师账号' : '学生账号' }}</p>
+              <p class="user-pop-role">{{ role === 'teacher' ? '教师账号' : role === 'enterprise' ? '企业账号' : '学生账号' }}</p>
               <button class="logout-btn" type="button" @click="logout">退出登录</button>
             </div>
           </el-popover>
@@ -209,10 +209,10 @@
 
         <div class="drawer-foot">
           <div class="user-card">
-            <span class="user-avatar">{{ role === 'teacher' ? '教' : '学' }}</span>
+            <span class="user-avatar">{{ role === 'teacher' ? '教' : role === 'enterprise' ? '企' : '学' }}</span>
             <div class="user-meta">
               <div class="user-name">{{ identityText }}</div>
-              <div class="user-role">{{ role === 'teacher' ? '教师账号' : '学生账号' }}</div>
+              <div class="user-role">{{ role === 'teacher' ? '教师账号' : role === 'enterprise' ? '企业账号' : '学生账号' }}</div>
             </div>
             <button class="logout-btn" type="button" @click="logout">退出</button>
           </div>
@@ -310,6 +310,12 @@ const MENUS = {
     { path: '/student/kg', label: '知识图谱', hint: '专业-课程-岗位-技能', icon: 'graph' },
     { path: '/student/campus', label: '校园洞察', hint: '校园行为五域洞察', icon: 'pulse' },
     { path: '/student/innovation', label: '创新全景', hint: '证据链 · 数据溯源 · 师生闭环', icon: 'grid' }
+  ],
+  // 企业端 B2B：候选人画像页从「按岗找人」结果页进入，不占导航位
+  enterprise: [
+    { path: '/enterprise', label: '工作台', hint: '岗位总数 · 进行中 · 已关闭', icon: 'grid' },
+    { path: '/enterprise/jobs', label: '岗位管理', hint: 'JD 解析 · 发布岗位', icon: 'briefcase' },
+    { path: '/enterprise/talent', label: '按岗找人', hint: '授权池候选人排名', icon: 'search' }
   ]
 }
 
@@ -322,7 +328,8 @@ const { open: chatOpen, seed: chatSeed, ask } = useAssistant()
 
 // 新手指导重放：按当前角色选步骤集，不读 localStorage，演示时可随时拉起
 const guideOpen = ref(false)
-const guideRole = computed(() => (role === 'teacher' ? 'teacher' : 'student'))
+// 企业端暂无独立引导脚本，复用学生步骤集
+const guideRole = computed(() => (role === 'enterprise' ? 'student' : role === 'teacher' ? 'teacher' : 'student'))
 
 function replayGuide() {
   requestGuideReplay(guideRole.value)
@@ -478,6 +485,10 @@ const identityText = computed(() => {
   if (role === 'teacher') {
     const tenant = localStorage.getItem('qh_tenant_id')
     return tenant ? `教师 ${tenant} 校` : '教师'
+  }
+  // 企业端：后端登录响应不含企业名，先用企业编号标识（与教师端 tenant 同口径）
+  if (role === 'enterprise') {
+    return localStorage.getItem('qh_enterprise_id') ? `企业 ${localStorage.getItem('qh_enterprise_id')}` : '企业'
   }
   return localStorage.getItem('qh_student_no') || '学生'
 })

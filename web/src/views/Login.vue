@@ -72,16 +72,17 @@
             <el-radio-group v-model="form.role" class="role-switch">
               <el-radio-button value="teacher">教师端</el-radio-button>
               <el-radio-button value="student">学生端</el-radio-button>
+              <el-radio-button value="enterprise">企业端</el-radio-button>
             </el-radio-group>
           </el-form-item>
 
-          <el-form-item :label="form.role === 'teacher' ? '工号' : '学号'">
+          <el-form-item :label="roleLabel">
             <el-input
               ref="accountRef"
               v-model="form.account"
               size="large"
               autocomplete="username"
-              :placeholder="form.role === 'teacher' ? '如 T001' : '如 AI20230001'"
+              :placeholder="accountPlaceholder"
             />
           </el-form-item>
 
@@ -113,6 +114,14 @@
           <button type="button" class="demo-item" @click="fillDemo('student', 'AI20260001', DEMO_PASSWORD)">
             学生（大一）：AI20260001 / {{ DEMO_PASSWORD }}
           </button>
+          <button
+            v-if="demoEnterpriseAccount"
+            type="button"
+            class="demo-item"
+            @click="fillDemo('enterprise', demoEnterpriseAccount, DEMO_PASSWORD)"
+          >
+            企业：{{ demoEnterpriseAccount }} / {{ DEMO_PASSWORD }}
+          </button>
         </div>
         <div v-else class="demo-box">
           <strong>公网临时演示账号</strong>
@@ -140,7 +149,7 @@
 // 左侧是 SVG 山水叙事场景 + 品牌航线，右侧是稳定的登录工作台；
 // 不再使用全屏视频/玻璃遮罩，首屏更轻，表单始终可见。
 
-import { nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 
@@ -164,13 +173,24 @@ const route = useRoute()
 const accountRef = ref(null)
 const formPanelRef = ref(null)
 
-// URL 带 ?role=teacher|student 时跟随链接预选身份
+// URL 带 ?role=teacher|student|enterprise 时跟随链接预选身份
 watch(
   () => route.query.role,
   (val) => {
-    if (val === 'teacher' || val === 'student') form.role = val
+    if (val === 'teacher' || val === 'student' || val === 'enterprise') form.role = val
   },
   { immediate: true }
+)
+
+// 企业演示账号（合成数据，后端造数脚本写入；没有就隐藏该按钮）
+const demoEnterpriseAccount = import.meta.env.VITE_DEMO_ENTERPRISE_ACCOUNT || ''
+
+// 身份文案与账号占位：企业端展示「企业账号」
+const roleLabel = computed(() =>
+  form.role === 'teacher' ? '工号' : form.role === 'enterprise' ? '企业账号' : '学号'
+)
+const accountPlaceholder = computed(() =>
+  form.role === 'teacher' ? '如 T001' : form.role === 'enterprise' ? '如 ENT001' : '如 AI20230001'
 )
 
 function focusLogin() {
@@ -224,11 +244,12 @@ async function onLogin() {
     })
     saveSession(data.role, data.access_token, {
       student_no: data.student_no,
-      tenant_id: data.tenant_id
+      tenant_id: data.tenant_id,
+      enterprise_id: data.enterprise_id
     })
-    const target = data.role === 'teacher' ? '/teacher' : '/student'
+    const target = data.role === 'teacher' ? '/teacher' : data.role === 'enterprise' ? '/enterprise' : '/student'
     liveMessage.value = '登录成功，正在进入工作台'
-    ElMessage.success(`登录成功：${form.role === 'teacher' ? '教师端' : '学生端'}`)
+    ElMessage.success(`登录成功：${form.role === 'teacher' ? '教师端' : form.role === 'enterprise' ? '企业端' : '学生端'}`)
     // 跳转不等待动画：fade 与路由切换并行，不阻塞导航
     leaving.value = true
     router.push(typeof route.query.redirect === 'string' ? route.query.redirect : target)

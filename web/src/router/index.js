@@ -10,6 +10,12 @@ const CampusInsight = () => import('../views/CampusInsight.vue')
 const InterviewHub = () => import('../views/InterviewHub.vue')
 const InnovationHub = () => import('../views/InnovationHub.vue')
 
+// 企业端 B2B：工作台 / 岗位管理 / 按岗找人 / 候选人画像（候选人单数页路径，避让复数 API 名）
+const CandidateDetail = () => import('../views/CandidateDetail.vue')
+const EnterpriseDashboard = () => import('../views/EnterpriseDashboard.vue')
+const JobManagement = () => import('../views/JobManagement.vue')
+const TalentSearch = () => import('../views/TalentSearch.vue')
+
 // 聚合板块：几个强相关的旧页面合并成一个板块，二级 Tab 见各自视图
 const AcademicHub = () => import('../views/AcademicHub.vue')
 const OpportunityHub = () => import('../views/OpportunityHub.vue')
@@ -106,6 +112,25 @@ const routes = [
     redirect: () => (localStorage.getItem('qh_role') === 'teacher'
       ? '/teacher/assistant' : '/student/assistant')
   },
+  // 企业端 B2B：身份由 JWT 注入 enterprise_id，路由层只做入口体验（铁律 2/3 的边界在数据层）
+  {
+    path: '/enterprise',
+    component: ShellLayout,
+    meta: { role: 'enterprise' },
+    children: [
+      { path: '', name: 'enterprise-dashboard', component: EnterpriseDashboard,
+        meta: { title: '企业工作台' } },
+      { path: 'jobs', name: 'enterprise-jobs', component: JobManagement,
+        meta: { title: '岗位管理' } },
+      { path: 'talent', name: 'enterprise-talent', component: TalentSearch,
+        meta: { title: '按岗找人' } },
+      { path: 'candidate', name: 'enterprise-candidate', component: CandidateDetail,
+        meta: { title: '候选人画像' } },
+      // 企业侧栏内的无效地址：保留侧栏，内容区换 404
+      { path: ':pathMatch(.*)*', name: 'enterprise-not-found', component: NotFound,
+        meta: { title: '页面不存在' } }
+    ]
+  },
   // 顶层兜底：必须放在最后，否则会抢先匹配掉上面的正常路由
   { path: '/:pathMatch(.*)*', name: 'not-found', component: NotFound,
     meta: { title: '页面不存在' } }
@@ -130,7 +155,7 @@ router.afterEach((to) => {
 router.beforeEach((to) => {
   const token = localStorage.getItem('qh_token')
   const role = localStorage.getItem('qh_role')
-  const home = role === 'teacher' ? '/teacher' : '/student'
+  const home = role === 'teacher' ? '/teacher' : role === 'enterprise' ? '/enterprise' : '/student'
   if (!token) {
     return to.path === '/login' ? true : { path: '/login', query: { redirect: to.fullPath } }
   }

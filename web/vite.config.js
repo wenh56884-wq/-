@@ -47,8 +47,9 @@ function ElementPlusPerComponentResolver() {
 // 因此 preview 代理按后端真实路由前缀逐一转发到 8000。
 const BACKEND_PREFIXES = [
   '/auth', '/assessment', '/career', '/chat', '/elective', '/exam', '/export',
-  '/forecast', '/grades', '/interview', '/job', '/kb', '/kg', '/pet', '/qb',
-  '/student', '/teacher', '/web', '/workflow', '/notifications', '/innovation'
+  '/enterprise', '/forecast', '/grades', '/interview', '/job', '/kb', '/kg',
+  '/pet', '/qb', '/student', '/teacher', '/web', '/workflow', '/notifications',
+  '/innovation'
 ]
 
 // 页面路由与 API 前缀同名（/student、/teacher、/kg…），整段转发会让深链接
@@ -59,7 +60,9 @@ const PAGE_ROUTES = [
   '/student/interview', '/student/kg', '/student/campus', '/student/assistant',
   '/teacher', '/teacher/career', '/teacher/campus', '/teacher/opportunity',
   '/teacher/approvals', '/teacher/kg', '/teacher/assistant', '/teacher/agent-quality',
-  '/teacher/innovation', '/student/innovation'
+  '/teacher/innovation', '/student/innovation',
+  // 企业端 B2B：/enterprise 既是 API 前缀又是页面路由，深链接必须走 SPA fallback
+  '/enterprise', '/enterprise/jobs', '/enterprise/talent', '/enterprise/candidate'
 ]
 
 const backendProxy = Object.fromEntries(
