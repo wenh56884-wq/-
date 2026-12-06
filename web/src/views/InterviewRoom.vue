@@ -1,11 +1,10 @@
 <template>
   <div class="page bento-page">
-    <!-- 本场说明：原来是一块蓝紫渐变营销横幅（大字 + 光圈装饰），
-         放在后台工作区里像落地页插进控制台，和下面的白卡片是两套语言。
-         现在改成与卡片同族的说明面板：标题说明“这是什么”，右侧三颗状态点说明“能不能开练”。 -->
+    <!-- 本场说明：与创新全景共用同一套科技视觉语言——深色展示带 + 渐变关键词 + 发光状态胶囊。
+         只做静态展示结构，不含任何业务逻辑。 -->
     <section class="iv-hero">
       <div class="hero-copy">
-        <h1>让智能体陪你练到会</h1>
+        <h1>让智能体陪你<span class="qh-tech-gradient-text">练到会</span></h1>
         <p>面试智能体读取你的简历与目标岗位，动态出题、追问薄弱点；每轮点评可核验，最终评分由确定性引擎完成。</p>
       </div>
       <div class="hero-status" aria-label="练习准备情况">
@@ -302,6 +301,10 @@
               <span class="src-txt">该行业暂无题库覆盖，按简历证据套用通用问法</span>
             </template>
           </div>
+          <div v-if="draftRestored" class="draft-restored" role="status">
+            <span>已恢复上次未提交的草稿</span>
+            <button type="button" class="draft-clear" @click="clearDraftAndInput">清除</button>
+          </div>
           <label class="field-label" for="interview-answer">你的回答</label>
           <el-input id="interview-answer" v-model="answerText" type="textarea" :rows="6" :maxlength="VOICE_MAX_CHARS"
             show-word-limit resize="vertical" aria-describedby="answer-hint"
@@ -346,6 +349,15 @@
                 </el-tag>
                 <el-tag v-if="lastComment.score != null" size="small" type="warning">{{ lastComment.score }} 分</el-tag>
                 <el-tag v-if="lastComment.elapsed" size="small" type="info" effect="plain">用时 {{ lastComment.elapsed }}</el-tag>
+                <span class="evidence-badge" :class="evidenceBadge.kind" tabindex="0"
+                  :aria-label="evidenceBadge.text + (evidenceBadge.quote ? '，引文：' + evidenceBadge.quote : '')">
+                  {{ evidenceBadge.text }}
+                  <span class="badge-detail" role="tooltip">
+                    <template v-if="evidenceBadge.quote">引文：{{ evidenceBadge.quote }}</template>
+                    <template v-if="evidenceBadge.rejected">被驳回 {{ evidenceBadge.rejected }} 次</template>
+                    <template v-if="!evidenceBadge.quote && !evidenceBadge.rejected">无可展示的引文明细</template>
+                  </span>
+                </span>
               </template>
             </div>
           </template>
@@ -375,6 +387,13 @@
           <!-- 点评正文 + 底部「下一题」 -->
           <template v-else>
             <div class="comment">{{ lastComment.text }}</div>
+            <div v-if="commentDims.length" class="comment-dims" aria-label="四维评分明细">
+              <div v-for="d in commentDims" :key="d.key" class="comment-dim">
+                <span class="cd-label">{{ d.label }}</span>
+                <span class="cd-track" aria-hidden="true"><i :style="{ width: d.percent + '%' }"></i></span>
+                <small>{{ d.value }}</small>
+              </div>
+            </div>
             <div class="comment-footer">
               <span class="comment-footer-hint">看完点评再继续</span>
               <el-button type="primary" @click="goNextQuestion">下一题</el-button>
@@ -607,6 +626,43 @@ const countdownVisible = computed(() => (
 const countdownArc = computed(() => (COUNTDOWN_CIRC * countdownLeft.value) / STRESS_COUNTDOWN_SEC)
 const lastComment = ref(null)
 const report = ref(null)
+
+// 防虚构校验过程徽标：以后端 evidence_check 为准；缺失/未通过时与旧 comment_version 口径一致
+const evidenceBadge = computed(() => {
+  const check = lastComment.value?.evidence_check
+  const attempts = check && Number.isFinite(Number(check.attempts)) ? Number(check.attempts) : 0
+  const detail = {
+    quote: typeof check?.quote === 'string' ? check.quote : '',
+    rejected: check && Number.isFinite(Number(check.bad_quote_count))
+      ? Number(check.bad_quote_count) : 0
+  }
+  if (check && check.quotes_ok === true) {
+    return attempts > 0
+      ? { kind: 'rewritten', text: `引文重写 ${attempts} 次后通过`, ...detail }
+      : { kind: 'first', text: '引文逐字校验 · 首次通过', ...detail }
+  }
+  return { kind: 'fallback', text: '模板点评·未做引文校验', quote: '', rejected: 0 }
+})
+
+// 单题四维评分：按各自满分换算百分比，不统一除以 25
+const COMMENT_DIMS = [
+  { key: 'content', label: '内容', max: 30 },
+  { key: 'structure', label: '结构', max: 25 },
+  { key: 'depth', label: '深度', max: 25 },
+  { key: 'evidence', label: '证据', max: 20 }
+]
+const commentDims = computed(() => {
+  const src = lastComment.value?.dims
+  if (!src || typeof src !== 'object') return []
+  return COMMENT_DIMS.map((dim) => {
+    const raw = src[dim.key]
+    if (raw === null || raw === undefined || raw === '' || !Number.isFinite(Number(raw))) return null
+    const value = Number(raw)
+    return { ...dim, value,
+      percent: Math.max(0, Math.min(100, (value / dim.max) * 100)) }
+  }).filter(Boolean)
+})
+
 const evaluation = ref({})
 const history = ref([])
 const openingSession = ref(null)
@@ -697,8 +753,51 @@ watch(session, (s) => {
 })
 
 watch(answerText, (text) => {
+  saveDraft(text)
   if (String(text).trim()) idleHint.poke()
 })
+
+// ---- 答题草稿：只存「会话 id + 轮次 + 文本」，刷新后按同一题回填 ----
+const DRAFT_KEY = 'qh_interview_draft'
+const draftRestored = ref(false)
+
+function clearDraft() {
+  try { localStorage.removeItem(DRAFT_KEY) } catch { /* 隐私模式：忽略存储异常 */ }
+  draftRestored.value = false
+}
+
+function clearDraftAndInput() {
+  answerText.value = ''
+  clearDraft()
+}
+
+function saveDraft(text) {
+  const s = session.value
+  if (!s?.id || !s.round) return
+  const body = String(text ?? '').slice(0, VOICE_MAX_CHARS)
+  try {
+    if (!body) { clearDraft(); return }
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ sid: s.id, round: s.round, text: body }))
+  } catch { /* 配额满 / 禁用存储：草稿功能静默降级 */ }
+}
+
+function restoreDraft() {
+  draftRestored.value = false
+  const s = session.value
+  if (!s?.id || !s.round) return
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY)
+    if (!raw) return
+    const draft = JSON.parse(raw)
+    if (!draft || String(draft.sid) !== String(s.id) || Number(draft.round) !== Number(s.round)) return
+    const text = typeof draft.text === 'string' ? draft.text.slice(0, VOICE_MAX_CHARS) : ''
+    if (!text) return
+    answerText.value = text
+    draftRestored.value = true
+  } catch { /* 坏 JSON 当作没有草稿 */ }
+}
+
+watch(() => [session.value?.id, session.value?.round], () => restoreDraft())
 
 // 历史场次的状态由引擎返回英文枚举，界面统一译成中文
 const STATUS_LABELS = { ongoing: '进行中', finished: '已完成', aborted: '已中止', pending: '待开始' }
@@ -1117,18 +1216,21 @@ async function submitAnswer(real, retryElapsed = null) {
       session.value = null
       lastComment.value = null
       pendingNext.value = null
+      clearDraft()
       await loadHistory()
       return
     }
     // 接口若回传用时则优先用它的，否则用前端停表结果
     lastComment.value = { text: data.comment, score: data.score, version: data.comment_version,
-      elapsed: data.elapsed_time || data.elapsed || elapsed }
+      elapsed: data.elapsed_time || data.elapsed || elapsed,
+      evidence_check: data.evidence_check || null, dims: data.dims || null }
     pendingNext.value = { ...session.value, round: data.next.round, question: data.next.question,
       type: data.next.question_type, source: data.next.source || null,
       total: data.total_rounds || session.value.total,
       isProbe: !!data.next.is_probe, probeOf: data.next.probe_of || null }
     if (data.probed) ElMessage.info('这道题答得比较浅，面试官追加了一道追问')
     answerText.value = ''
+    clearDraft()
   } catch (e) {
     // 冲突：服务端已不在我们以为的那一轮，按 GET 的真实状态恢复，不让用户猜是否提交成功
     if (e?.response?.status === 409) {
@@ -1374,29 +1476,62 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .page { display: block; }
-/* 说明面板：白底 + 细边，与全站卡片同一容器语言；只保留一层极淡的
-   左上角靛蓝提亮，避免整块纯白显得空。 */
+/* 深色科技展示带：与创新全景同一套语言（--tech-dark / --tech-dark-2 / --tech-cyan）。
+   三层底依次为：极淡网格纹理 → 右上角青色光晕 → 深色主渐变，文字全部在深底上取白。
+   圆角与外间距沿用既有卡片体系（14px / 16px），不引入新容器类。 */
 .iv-hero {
+  position: relative;
+  overflow: hidden;
   display: flex; align-items: center; justify-content: space-between; gap: 28px;
-  padding: 22px 26px; margin-bottom: 16px; border-radius: 14px;
-  border: 1px solid #e7eaf1;
-  background: linear-gradient(180deg, #fbfcff 0%, #ffffff 68%);
-  box-shadow: 0 1px 2px rgba(16, 24, 40, .04);
+  padding: 26px 28px; margin-bottom: 16px; border-radius: 14px;
+  border: 1px solid var(--tech-dark-line, rgba(120, 170, 255, 0.18));
+  background:
+    repeating-linear-gradient(0deg, rgba(120, 170, 255, 0.06) 0 1px, transparent 1px 32px),
+    repeating-linear-gradient(90deg, rgba(120, 170, 255, 0.06) 0 1px, transparent 1px 32px),
+    radial-gradient(420px 200px at 92% -18%, rgba(0, 194, 255, 0.12), transparent 68%),
+    linear-gradient(135deg, var(--tech-dark, #0a0e1a) 0%, var(--tech-dark-2, #101a2e) 100%);
+  box-shadow: 0 14px 34px -18px rgba(10, 14, 26, 0.55);
 }
-.hero-copy { min-width: 0; }
-.hero-copy h1 { margin: 0 0 6px; font-size: 21px; font-weight: 680; letter-spacing: -.02em; color: var(--qh-text); }
-.hero-copy p { margin: 0; max-width: 660px; color: var(--qh-text-sub); font-size: 13.5px; line-height: 1.7; }
-.hero-status { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 176px; }
-.status-chip { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
-  border: 1px solid #e7eaf1; border-radius: 999px; background: #fff;
-  color: var(--qh-text-sub); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
-.status-chip.on { border-color: #dfe7f7; background: #f6f9ff; color: #1f4fa8; }
-.status-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #e2b04a; }
-.status-dot.ready { background: #14a06f; }
+/* 底部一道两端消隐的靛蓝→青发丝线，与 OpportunityHub 的 hubbar 收边同款 */
+.iv-hero::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 1px;
+  background: linear-gradient(90deg,
+    transparent 0%, rgba(25, 81, 195, 0.55) 30%, rgba(0, 194, 255, 0.75) 50%,
+    rgba(25, 81, 195, 0.55) 70%, transparent 100%);
+  pointer-events: none;
+}
+.hero-copy { position: relative; z-index: 1; min-width: 0; }
+.hero-copy h1 { margin: 0 0 8px; font-size: 22px; font-weight: 700; letter-spacing: -.02em; color: #fff;
+  line-height: 1.35; }
+/* 渐变关键词：沿用 tech.css 的全局工具类，但深底上要换一组更亮的起点。
+   原 --tech-gradient 起点 #1951c3 在 #0a0e1a 上只有 2.76:1，不足 4.5:1；
+   这里把起点抬到 #4f8bff（5.93:1 / 深底2 上 5.35:1），终点仍用 --tech-cyan（9.32:1）。
+   只覆盖本处，不改全局 token。 */
+.hero-copy h1 .qh-tech-gradient-text {
+  background: linear-gradient(135deg, #4f8bff 0%, var(--tech-cyan, #00c2ff) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  text-shadow: var(--tech-glow-text, 0 0 18px rgba(0, 194, 255, 0.22));
+}
+.hero-copy p { margin: 0; max-width: 660px; color: rgba(255, 255, 255, 0.72); font-size: 13.5px; line-height: 1.7; }
+.hero-status { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: stretch; gap: 7px; min-width: 176px; }
+/* 发光状态胶囊：白 8% 底 + 蓝边 + 青色发光圆点 */
+.status-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px;
+  border: 1px solid rgba(120, 170, 255, 0.35); border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.85); font-size: 12.5px; font-weight: 500; white-space: nowrap;
+  transition: background-color 180ms var(--tech-ease, ease), border-color 180ms var(--tech-ease, ease); }
+.status-chip.on { border-color: rgba(120, 170, 255, 0.5); background: rgba(255, 255, 255, 0.12); color: #fff; }
+/* 未就绪用琥珀点（沿用原语义），就绪与常态用青色发光点 */
+.status-dot { width: 6px; height: 6px; flex: none; border-radius: 50%;
+  background: #e2b04a; box-shadow: 0 0 8px rgba(226, 176, 74, 0.85); }
+.status-dot.ready { background: var(--tech-cyan, #00c2ff); box-shadow: 0 0 8px rgba(0, 194, 255, 0.9); }
 .setup-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .setup-card-head p { margin: 4px 0 0; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.5; }
-.status-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #e2b04a; }
-.status-dot.ready { background: #14a06f; }
 .card-title { font-weight: 600; }
 .mt8 { margin-top: 8px; }
 .muted { color: var(--el-text-color-secondary); font-size: 13.5px; }
@@ -1429,6 +1564,58 @@ onBeforeUnmount(() => {
 .q-source .src-txt a { color: #1951c3; text-decoration: none; }
 .q-source .src-txt a:hover { text-decoration: underline; }
 .comment { line-height: 1.7; font-size: 14px; }
+
+/* 防虚构校验徽标：hover / 键盘聚焦展开引文与被驳回次数 */
+.evidence-badge {
+  position: relative;
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  color: #64748b;
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: help;
+}
+.evidence-badge.first { border-color: #6ec7a8; color: #0f7a5a; background: #f0fbf6; }
+.evidence-badge.rewritten { border-color: #e6b657; color: #946200; background: #fff9ec; }
+.badge-detail {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  top: calc(100% + 6px);
+  display: none;
+  width: max-content;
+  max-width: 280px;
+  padding: 8px 10px;
+  border: 1px solid #d8e0ee;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 8px 22px rgba(16, 24, 40, .12);
+  color: #334155;
+  font-size: 12px;
+  white-space: normal;
+}
+.evidence-badge:hover .badge-detail,
+.evidence-badge:focus-visible .badge-detail { display: block; }
+
+/* 单题四维评分：极简水平条，按各自满分换算宽度 */
+.comment-dims { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px;
+  margin-top: 12px; padding: 10px 12px; border: 1px solid #e8edf6; border-radius: 10px; background: #fbfcff; }
+.comment-dim { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cd-label { flex: none; width: 28px; color: #5f6672; font-size: 12px; }
+.cd-track { flex: 1; height: 4px; border-radius: 4px; background: #e7ecf7; overflow: hidden; }
+.cd-track i { display: block; height: 100%; border-radius: 4px; background: #1951c3; }
+.comment-dim small { flex: none; width: 24px; color: #1f2a44; font-size: 11px; text-align: right;
+  font-variant-numeric: tabular-nums; }
+
+/* 草稿恢复提示 */
+.draft-restored { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; border: 1px solid #bdd3f7; border-radius: 8px; background: #f2f7ff;
+  color: #245da6; font-size: 12.5px; }
+.draft-clear { flex: none; border: 0; background: none; color: #1951c3; font: inherit;
+  font-size: 12px; cursor: pointer; }
+.draft-clear:hover { text-decoration: underline; }
 
 /* ===== 点评卡：等待态 / 错误态 / 空态 / 底部「下一题」 ===== */
 .end-button { margin-left: auto; }
@@ -1472,29 +1659,50 @@ onBeforeUnmount(() => {
 .mode-field-head .field-label { margin-bottom: 8px; }
 .mode-field-note { color: var(--el-text-color-secondary); font-size: 12.5px; }
 .mode-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+/* 选中态用「双层背景」实现 2px 渐变描边：外层 --tech-gradient 铺满，内层白底 padding-box
+   盖住中间，露出的 2px 边就是渐变。比 border-image 更稳（圆角与渐变能同时成立）。 */
 .mode-card {
-  display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; text-align: left;
+  display: flex; flex-direction: column; gap: 7px; padding: 12px 14px; text-align: left;
   font: inherit; color: var(--el-text-color-regular); cursor: pointer;
-  border: 1.5px solid #e7eaf1; border-radius: 12px; background: #fff;
-  transition: border-color .18s ease, background-color .18s ease, box-shadow .18s ease;
+  border: 2px solid transparent; border-radius: 12px;
+  background:
+    linear-gradient(#fff, #fff) padding-box,
+    linear-gradient(#e7eaf1, #e7eaf1) border-box;
+  transition: transform .18s ease, box-shadow .18s ease, background .18s ease;
 }
-.mode-card:hover:not(:disabled) { border-color: #b9cdf0; }
+/* 未选中 hover：轻微抬升（只动 transform + 阴影，不动布局） */
+.mode-card:hover:not(:disabled):not(.active) {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 18px -10px rgba(23, 43, 90, 0.22);
+  background:
+    linear-gradient(#fff, #fff) padding-box,
+    linear-gradient(135deg, #c6d8f5, #d9e9fb) border-box;
+}
 .mode-card:focus-visible { outline: 2px solid #1951c3; outline-offset: 2px; }
 .mode-card:disabled { cursor: not-allowed; opacity: .6; }
-.mode-card.active { border-color: #1951c3; background: #f3f7ff; box-shadow: 0 0 0 3px rgba(25, 81, 195, .08); }
+/* 选中：2px 渐变描边 + --tech-soft 淡靛蓝底 + 轻光晕 */
+.mode-card.active {
+  background:
+    linear-gradient(135deg, rgba(25, 81, 195, 0.06), rgba(0, 194, 255, 0.08)) padding-box,
+    var(--tech-gradient, linear-gradient(135deg, #1951c3 0%, #2b7ae0 50%, #00c2ff 100%)) border-box;
+  box-shadow: 0 0 0 3px rgba(25, 81, 195, 0.08), 0 8px 20px -12px rgba(25, 81, 195, 0.38);
+}
 .mode-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.mode-card-top b { font-size: 15px; color: var(--el-text-color-primary); }
-.mode-card.active .mode-card-top b { color: #1951c3; }
+/* 层级：模式名加重加大，描述弱化，标签最弱 —— 三者不再同一视觉重量 */
+.mode-card-top b { font-size: 15.5px; font-weight: 680; letter-spacing: -.01em; color: var(--el-text-color-primary); }
+.mode-card.active .mode-card-top b { color: #143c8f; }
 /* 选中标记：空心圆 → 实心带勾，状态不只靠颜色表达 */
 .mode-check { width: 16px; height: 16px; flex: none; border-radius: 50%;
   border: 1.5px solid #c4cad6; background: #fff; transition: border-color .18s ease, background-color .18s ease; }
 .mode-card.active .mode-check { border-color: #1951c3; background: #1951c3;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8.3l2.6 2.6L12 5.4' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: center; }
-.mode-card-desc { font-size: 13px; line-height: 1.5; color: var(--el-text-color-secondary); }
+/* 描述弱化：比模式名小 2.5px、更淡，形成「名 > 描述 > 标签」的层级 */
+.mode-card-desc { font-size: 12.5px; font-weight: 400; line-height: 1.5; color: var(--el-text-color-secondary); }
+.mode-card.active .mode-card-desc { color: #41597d; }
 .mode-card-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
 .mode-card-tags span { padding: 1px 7px; border-radius: 999px; background: #f1f4f9;
-  color: #536680; font-size: 11.5px; line-height: 1.7; white-space: nowrap; }
+  color: #6b7688; font-size: 11px; line-height: 1.7; white-space: nowrap; }
 .mode-card.active .mode-card-tags span { background: #e6eefb; color: #245da6; }
 .mode-badge { margin-left: 2px; }
 
@@ -1545,10 +1753,20 @@ onBeforeUnmount(() => {
 .field-label { display: block; margin: 12px 0 6px; color: var(--el-text-color-primary); font-size: 14px; font-weight: 600; }
 .flow-steps { display: flex; align-items: center; gap: 10px; margin: 0 0 20px; }
 .flow-step { display: flex; align-items: center; gap: 8px; color: var(--el-text-color-secondary); white-space: nowrap; font-size: 13px; }
-.flow-step span { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: #eef2f7; font-size: 12px; font-weight: 700; }
-.flow-step.done span, .flow-step.active span { color: #fff; background: #2465b7; }
+.flow-step span { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%;
+  background: #eef2f7; font-size: 12px; font-weight: 700;
+  transition: box-shadow 200ms var(--tech-ease, ease), transform 200ms var(--tech-ease, ease); }
+/* 已完成的步骤：渐变徽章 + 白字 */
+.flow-step.done span { color: #fff; background: var(--tech-gradient, linear-gradient(135deg, #1951c3 0%, #2b7ae0 50%, #00c2ff 100%)); }
+/* 当前步骤：同底色 + 光晕（--tech-glow 是设计层 token，不另发明阴影） */
+.flow-step.active span { color: #fff;
+  background: var(--tech-gradient, linear-gradient(135deg, #1951c3 0%, #2b7ae0 50%, #00c2ff 100%));
+  box-shadow: var(--tech-glow, 0 0 0 1px rgba(0, 194, 255, 0.22), 0 10px 30px -12px rgba(25, 81, 195, 0.42)); }
 .flow-step.done b, .flow-step.active b { color: var(--el-text-color-primary); }
-.flow-line { height: 1px; flex: 1; min-width: 12px; background: var(--el-border-color-lighter); }
+/* 连接线：两端消隐的靛蓝→青发丝，与 OpportunityHub 的 hubbar::after 同款写法 */
+.flow-line { height: 1px; flex: 1; min-width: 12px; background: linear-gradient(90deg,
+  transparent 0%, rgba(25, 81, 195, 0.42) 26%, rgba(0, 194, 255, 0.62) 50%,
+  rgba(25, 81, 195, 0.42) 74%, transparent 100%); }
 .resume-needed { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 0 0 16px; padding: 13px 14px; border: 1px solid #f4d7a1; border-radius: 12px; background: #fffaf0; }
 .resume-needed div { display: grid; gap: 3px; }
 .resume-needed b { color: #8a5a13; font-size: 14px; }
@@ -1615,6 +1833,27 @@ onBeforeUnmount(() => {
 }
 
 .iv-tabs :deep(.el-tabs__header) { margin-bottom: 20px; }
+
+/* 分段激活态对齐科技语言：本页没有 HubBar（那五个 Hub 页才有），
+   真正的分段切换是这两个 el-tabs，所以把 --tech-gradient 用到激活条与激活标签上，
+   与 OpportunityHub 的 .seg-btn.on 同一套观感。只改本页 scoped 样式，不动组件本身。 */
+.iv-tabs :deep(.el-tabs__active-bar) {
+  height: 2px;
+  border-radius: 2px;
+  background: var(--tech-gradient, linear-gradient(135deg, #1951c3 0%, #2b7ae0 50%, #00c2ff 100%));
+  box-shadow: 0 0 10px -2px rgba(0, 194, 255, 0.55);
+}
+.iv-tabs :deep(.el-tabs__item.is-active) {
+  background: var(--tech-gradient, linear-gradient(135deg, #1951c3 0%, #2b7ae0 50%, #00c2ff 100%));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: 680;
+}
+/* 渐变文字在无 background-clip 支持的环境下会变透明：补一个可读的兜底色 */
+@supports not ((-webkit-background-clip: text) or (background-clip: text)) {
+  .iv-tabs :deep(.el-tabs__item.is-active) { color: var(--tech-blue, #1951c3); }
+}
 
 /* ===== 面试评估报告 ===== */
 .report-hero { display: flex; gap: 28px; align-items: center; flex-wrap: wrap; }
@@ -1701,7 +1940,13 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 480px) {
-  .hero-copy p { font-size: 15px; }
+  /* 深色带在窄屏收紧内边距，把宽度留给文字；标题略降一档但仍保持白字高对比 */
+  .iv-hero { padding: 20px 16px; gap: 14px; }
+  .hero-copy h1 { font-size: 19px; }
+  .hero-copy p { font-size: 13px; line-height: 1.65; }
+  /* 胶囊在窄屏改为整行单列：nowrap 的标签并排会撑破容器，单列后每枚都不截断 */
+  .hero-status { flex-direction: column; }
+  .status-chip { flex: 0 0 auto; width: 100%; justify-content: center; font-size: 12px; padding: 6px 10px; }
   .flow-step { flex-direction: column; align-items: center; text-align: center; white-space: normal; }
   .flow-line { align-self: center; margin-bottom: 18px; }
   .job-filters { grid-template-columns: 1fr; }
@@ -1719,5 +1964,8 @@ onBeforeUnmount(() => {
   /* 录音波形同理停掉：按钮仍是主色实底并写着「停止录音」，状态不靠动效也能看出来 */
   .voice-wave i { animation: none !important; height: 9px; opacity: 1; }
   .countdown-ring .ring-value { transition: none !important; }
+  /* 本轮新增的动效：模式卡 hover 抬升、步骤徽章过渡，全部关掉（视觉状态仍由颜色/描边表达） */
+  .mode-card:hover:not(:disabled):not(.active) { transform: none !important; box-shadow: none !important; }
+  .mode-card, .flow-step span { transition: none !important; }
 }
 </style>

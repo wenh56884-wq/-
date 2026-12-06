@@ -76,6 +76,9 @@ class GroupStartIn(BaseModel):
 class GroupTurnIn(BaseModel):
     state: dict[str, Any]
     text: str | None = None
+    # 本轮 AI 接话人数（1~3，缺省 1 = 旧行为）。前端传 2/3 时后端并行生成，
+    # 用户每次发言后的等待从「N 次模型串行往返」降到「一次最慢往返」。
+    speakers: int = 1
 
 
 class ReadinessIn(BaseModel):
@@ -574,7 +577,14 @@ def peer_bench(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
         agg = aggregate(scores, ctxd["outline"])
         result = peer_engine.benchmark(agg["total"] if agg else None, dims, samples, cohort,
                                        {k: v for k, v in proxy.items() if v})
-        return {"session_id": sid, **result}
+        sample_size = len(samples)  # 参与分位的实测样本数，不重查库
+        reliable = sample_size >= 30
+        payload = {"session_id": sid, **result,
+                   "sample_size": sample_size, "reliable": reliable}
+        if not reliable:
+            # 分位原值保留（前端走势不断），只补口径提示
+            payload["caveat"] = f"同专业已评分样本仅 {sample_size} 场，分位仅供参考"
+        return payload
     finally:
         conn.close()
 
@@ -629,9 +639,16 @@ def _prune_groups() -> None:
 
 
 def _group_speak(system: str, user: str) -> str:
-    """群面发言调用模型；任何异常向上抛，由 engine.group 的降级兜住。"""
+    """群面发言调用模型；任何异常向上抛，由 engine.group 的降级兜住。
+
+    timeout=25：群面是短发言（40~70 字），不值得为一句话等满 60 秒——
+    超时就回落引擎预写的台词模板，节奏优先。
+    providers 深度优先 DeepSeek：同一句群面发言实测 deepseek-chat 1.6s、
+    spark-x2.6 23s，群面要的是快节奏接话，Spark 只做兜底。
+    """
     text = llm_client.generate_reply("student", system_prompt=system, user_prompt=user,
-                                     tag="group.turn")
+                                     tag="group.turn", timeout=25,
+                                     providers=("deepseek", "spark"))
     if not text:
         raise RuntimeError("模型未返回内容")
     return str(text)
@@ -673,19 +690,30 @@ def group_turn(inp: GroupTurnIn, ctx: ToolContext = Depends(require_student)) ->
     state = dict(inp.state or {})
     text = (inp.text or "").strip()
     ai_turns: list[dict] = []
+    source: str | None = None
     try:
         if text:
             r = group_engine.student_turn(state, text)
             state = r["state"]
-        # 下一位 AI：按已发言的 AI 数轮转 ice → data → spark
+        # 接话人数夹在 1~3；轮转起点与旧行为一致（已发言 AI 数对候选人数取模）
+        speakers = max(1, min(int(inp.speakers or 1), len(group_engine.CANDIDATES)))
         ai_count = sum(1 for t in state.get("turns") or [] if t.get("speaker") != "student")
-        cand = group_engine.CANDIDATES[ai_count % len(group_engine.CANDIDATES)]
-        r2 = group_engine.ai_turn(state, cand["id"], _group_speak)
-        state = r2["state"]
-        ai_turns.append(r2["turn"])
+        start = ai_count % len(group_engine.CANDIDATES)
+        order = [group_engine.CANDIDATES[(start + i) % len(group_engine.CANDIDATES)]["id"]
+                 for i in range(speakers)]
+        if speakers == 1:
+            r2 = group_engine.ai_turn(state, order[0], _group_speak)
+            state = r2["state"]
+            ai_turns = [r2["turn"]]
+            source = r2.get("source")
+        else:
+            r3 = group_engine.ai_turns_parallel(state, order, _group_speak)
+            state = r3["state"]
+            ai_turns = r3["turns"]
+            source = "|".join(r3["sources"]) or None
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    return {"state": state, "ai_turns": ai_turns, "source": r2.get("source")}
+    return {"state": state, "ai_turns": ai_turns, "source": source}
 
 
 @router.post("/group/finish")

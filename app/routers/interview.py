@@ -817,6 +817,22 @@ def _insert_probe(outline: list[dict[str, Any]], index: int,
     return outline
 
 
+def _dims_of_item(item: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """把 score_answer 已算好的五个维度换个字段名暴露；item 为空时整组为 null。"""
+    if not item:
+        return {
+            "content": None, "structure": None, "depth": None,
+            "evidence": None, "length": None,
+        }
+    return {
+        "content": item.get("keyword_score"),
+        "structure": item.get("struct_score"),
+        "depth": item.get("depth_score"),
+        "evidence": item.get("evidence_score"),
+        "length": item.get("length"),
+    }
+
+
 @router.post("/{sid}/answer")
 def interview_answer(sid: int, inp: AnswerIn,
                      ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
@@ -847,14 +863,23 @@ def interview_answer(sid: int, inp: AnswerIn,
             rubric = _rubric_of_q(q, job_snapshot.get("skill_tags") or [])
             item = score_answer(answer, rubric, evidence)
             turn = _run_turn_with_tone(q["question"], q["type"], answer, item, evidence, tone=mode)
+            quote_blob = (json.dumps([f"「{x}」" for x in (item.get("keyword_hits") or [])],
+                                     ensure_ascii=False) if item else None)
+            quotes = json.loads(quote_blob or "[]") or []
 
             cur.execute(
                 "INSERT INTO `面试问答`(`会话编号`,`轮次`,`问题类型`,`问题`,`学生回答`,`点评`,`评分`,`引用原文`,`点评版本`,`用时秒`)"
                 " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (sid, rnd + 1, q["type"], q["question"], answer, turn["comment"],
                  item["score"] if item else None,
-                 json.dumps([f"「{x}」" for x in (item.get("keyword_hits") or [])], ensure_ascii=False) if item else None,
-                 turn["comment_version"], inp.elapsed_seconds))
+                 quote_blob, turn["comment_version"], inp.elapsed_seconds))
+            dims = _dims_of_item(item)
+            evidence_check = {
+                "quotes_ok": bool(turn.get("quotes_ok")),
+                "attempts": int(turn.get("attempts") or 0),
+                "bad_quote_count": len(turn.get("bad_quotes") or []),
+                "quote": str(quotes[0]) if quotes else None,
+            }
             nxt = rnd + 1
 
             # 追问：答得浅/漏考点 → 从同族题库补一道更深的题插到本轮之后。
@@ -884,11 +909,15 @@ def interview_answer(sid: int, inp: AnswerIn,
         nq = outline[nxt]
         return {"round_done": rnd + 1, "score": item["score"] if item else None,
                 "comment": turn["comment"], "comment_version": turn["comment_version"],
+                "evidence_check": evidence_check, "dims": dims,
                 "total_rounds": len(outline), "probed": probed,
                 "next": {"round": nxt + 1, "question": nq["question"], "question_type": nq["type"],
                          "source": nq.get("source"), "is_probe": bool(nq.get("probe_of")),
                          "probe_of": nq.get("probe_of")}}
-    return _finish(sid, ctx)
+    final = _finish(sid, ctx)
+    final["evidence_check"] = evidence_check
+    final["dims"] = dims
+    return final
 
 
 def _finish(sid: int, ctx: ToolContext) -> dict[str, Any]:
@@ -963,6 +992,7 @@ def _build_evaluation(outline: list[dict[str, Any]], answers: list[dict[str, Any
             "answered": s is not None,
             "comment": comment or ("本题未作答" if s is None else ""),
             "comment_version": str(a.get("点评版本") or "") if s else None,
+            "dims": _dims_of_item(s) if s else None,
             "keyword_hits": list(s.get("keyword_hits") or []) if s else [],
             "keyword_missed": list(s.get("keyword_missed") or []) if s else [],
             "struct_score": s.get("struct_score") if s else None,
@@ -971,8 +1001,14 @@ def _build_evaluation(outline: list[dict[str, Any]], answers: list[dict[str, Any
         })
     strengths = [q["label"] for q, s in zip(per_question, scores)
                  if s and float(s["score"]) >= 75]
+    versions = [str(a.get("点评版本") or "") for a in answers]
+    comment_mix = {
+        "llm": versions.count("comment-v1"),
+        "fallback": versions.count("comment-fallback-v1"),
+    }
     return {
         "engine_version": INTERVIEW_ENGINE_VERSION,
+        "comment_mix": comment_mix,
         "total": total["total"] if total else None,
         "answered": total["answered"] if total else 0,
         "skipped": total["skipped"] if total else len(outline),

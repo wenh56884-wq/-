@@ -280,6 +280,9 @@ const sending = ref(false)
 const aiRunning = ref(false)
 const finishing = ref(false)
 const typingName = ref('')
+// 节拍预览：后端一次并行返回多条 AI 发言，逐条播出期间先攒在这里，
+// 全部播完才替换正式 state（避免中途半套 state 造成渲染抖动）。
+const previewTurns = ref([])
 const streamRef = ref(null)
 
 const evalResult = ref(null)
@@ -396,7 +399,8 @@ const roster = computed(() => [
 ])
 
 const turns = computed(() => {
-  const list = Array.isArray(state.value?.turns) ? state.value.turns : []
+  const base = Array.isArray(state.value?.turns) ? state.value.turns : []
+  const list = base.concat(previewTurns.value)
   const mapped = list
     .map((t, i) => {
       const text = typeof t?.text === 'string' ? t.text.trim() : ''
@@ -683,17 +687,41 @@ async function speak() {
   if (listening.value) voice.stopListen() // 发言时结束聆听，识别文本已在输入框里
   sending.value = true
   try {
-    // 失败时不写回 state：只有成功响应才替换，避免把会话状态弄坏
-    const { data } = await http.post('/interview/lab/group/turn', { state: state.value, text })
-    if (data?.state) state.value = data.state
+    // 失败时不写回 state：只有成功响应才替换，避免把会话状态弄坏。
+    // speakers=2：本轮 2 位 AI 同时接话（后端并行生成，等待 ≈ 一次模型往返，
+    // 不再是串行 3 次往返的 10~30 秒）；返回的多条发言在前端按节拍逐条播出。
+    const { data } = await http.post('/interview/lab/group/turn',
+      { state: state.value, text, speakers: 2 })
     draft.value = ''
+    await playAiTurns(data?.ai_turns || [])
+    if (data?.state) state.value = data.state
+    previewTurns.value = []
     applyEvaluation(data?.evaluation)
     idleHint.poke() // 发了言就算有动作：重新计冷场时间
     await scrollBottom()
   } catch (err) {
     ElMessage.error(errText(err))
   } finally {
+    typingName.value = ''
     sending.value = false
+  }
+}
+
+// 把后端一次返回的多条 AI 发言按节拍逐条播出：先「正在发言」打字气泡，
+// 再把该条并进预览列表；全部播完才用响应里的最终 state 一次性替换，
+// 避免中途半套 state 导致渲染抖动。
+async function playAiTurns(aiTurns) {
+  for (const t of aiTurns) {
+    if (disposed) return
+    typingName.value = t?.name || speakerName(t?.speaker)
+    await scrollBottom()
+    await waitGap(650)
+    if (disposed) return
+    previewTurns.value = previewTurns.value.concat(t || [])
+    typingName.value = ''
+    idleHint.poke()
+    await scrollBottom()
+    await waitGap(180)
   }
 }
 
@@ -702,19 +730,18 @@ async function listenRound() {
   if (listening.value) voice.stopListen()
   aiRunning.value = true
   try {
-    for (let i = 0; i < CANDIDATES.length; i += 1) {
-      if (disposed) return
-      typingName.value = CANDIDATES[i].name
-      await scrollBottom()
-      const { data } = await http.post('/interview/lab/group/turn', { state: state.value, text: '' })
-      if (disposed) return
-      if (data?.state) state.value = data.state
-      applyEvaluation(data?.evaluation)
-      idleHint.poke() // AI 每说完一句重新计时：学生听完后的沉默才起算
-      await scrollBottom()
-      if (phase.value !== 'live') return
-      if (i < CANDIDATES.length - 1) await waitGap(400)
-    }
+    // 一次请求并行生成全部候选人发言，再按节拍播出；串行逐个 POST 的
+    // 老做法每次模型往返都要干等，节奏拖沓。
+    const { data } = await http.post('/interview/lab/group/turn',
+      { state: state.value, text: '', speakers: CANDIDATES.length })
+    if (disposed) return
+    await playAiTurns(data?.ai_turns || [])
+    if (disposed) return
+    if (data?.state) state.value = data.state
+    previewTurns.value = []
+    applyEvaluation(data?.evaluation)
+    idleHint.poke()
+    await scrollBottom()
   } catch (err) {
     ElMessage.error(errText(err))
   } finally {

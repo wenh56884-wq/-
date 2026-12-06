@@ -69,6 +69,15 @@
           </div>
 
           <div class="nav-right">
+          <!-- 演示用：无视「看过没有」直接重放新手引导；窄屏只留图标 -->
+          <button class="guide-btn" type="button" title="重新观看新手指导" aria-label="重新观看新手指导"
+            @click="replayGuide">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3l2.2 5.1L20 9l-4.4 3.8L17 19l-5-3-5 3 1.4-6.2L4 9l5.8-.9L12 3z" />
+            </svg>
+            <span class="guide-btn-label">新手指导</span>
+          </button>
+
           <!-- 运维细节收进状态点：正常时只显示一个绿点，出问题才展开看详情 -->
           <el-popover placement="bottom-end" :width="250" trigger="click">
             <template #reference>
@@ -218,6 +227,15 @@
       :seed-question="chatSeed"
       @seed-consumed="chatSeed = ''"
     />
+    <!-- 顶栏重放 / ?tour=1 使用的全局实例：任何页面都能直接开演，不受本页是否已挂载引导影响 -->
+    <FreshmanGuide
+      :open="guideOpen"
+      :role="guideRole"
+      replay-target
+      @request-open="guideOpen = true"
+      @complete="guideOpen = false"
+      @skip="guideOpen = false"
+    />
     <NotificationCenter v-if="role === 'student'" />
   </div>
 </template>
@@ -228,6 +246,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { clearSession, currentRole } from '../api/http'
 import ChatDrawer from '../components/ChatDrawer.vue'
+import FreshmanGuide, { requestGuideReplay } from '../components/FreshmanGuide.vue'
 import NotificationCenter from '../components/notifications/NotificationCenter.vue'
 import { useAssistant } from '../composables/useAssistant'
 import { useClock, useSystemStatus } from '../composables/useSystemStatus'
@@ -300,6 +319,14 @@ const menuBtn = ref(null)
 const drawerEl = ref(null)
 // 抽屉开关与宠物共用同一份状态：宠物点开后，这里的抽屉会立即响应
 const { open: chatOpen, seed: chatSeed, ask } = useAssistant()
+
+// 新手指导重放：按当前角色选步骤集，不读 localStorage，演示时可随时拉起
+const guideOpen = ref(false)
+const guideRole = computed(() => (role === 'teacher' ? 'teacher' : 'student'))
+
+function replayGuide() {
+  requestGuideReplay(guideRole.value)
+}
 
 // 每个板块的专属 AI 问法（与后端智能体真实能力一一对应，不是装饰）。
 // askAI() 不带参数 = 只开抽屉，由用户自由提问。
@@ -487,6 +514,8 @@ onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   onScroll()
   nextTick(syncIndicator)
+  // D：只在挂载时读一次 query，?tour=1 无视观看记录强制开演
+  if (route.query.tour === '1') replayGuide()
 })
 
 onBeforeUnmount(() => {
@@ -772,6 +801,46 @@ onBeforeUnmount(() => {
 .status-btn:hover {
   background: var(--cf-coral-soft);
   color: var(--cf-coral);
+}
+
+/* 顶栏重写入口：图标 + 文字的自适应胶囊，绝不让顶栏换行 */
+.guide-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--cf-line);
+  border-radius: 999px;
+  background: var(--cf-surface-solid);
+  color: var(--cf-mid);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.guide-btn:hover {
+  background: var(--cf-coral-soft);
+  color: var(--cf-coral);
+  border-color: var(--cf-line-strong);
+}
+
+.guide-btn svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.guide-btn:focus-visible {
+  outline: 2px solid var(--cf-coral);
+  outline-offset: 2px;
 }
 
 .clock {
@@ -1282,6 +1351,15 @@ onBeforeUnmount(() => {
     gap: 10px;
   }
 
+  /* 重放按钮窄屏收成纯图标，不挤占顶栏 */
+  .guide-btn-label {
+    display: none;
+  }
+
+  .guide-btn {
+    padding: 0 11px;
+  }
+
   /* 只砍顶栏里的次要信息；抽屉里要保留姓名，否则只剩「学生账号 · 退出」 */
   .topbar-inner .clock,
   .topbar-inner .status-text,
@@ -1370,7 +1448,8 @@ onBeforeUnmount(() => {
   .ai-rail-item,
   .nav-drawer,
   .topbar,
-  .side-indicator {
+  .side-indicator,
+  .guide-btn {
     transition: none !important;
   }
 

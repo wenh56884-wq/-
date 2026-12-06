@@ -62,7 +62,13 @@
             <div class="empty-sub">{{ role === 'student' ? '可以直接问预警原因、岗位匹配、能力差距或下一步行动建议。' : '数值只能来自确定性引擎；需要外部事实时开启「智能搜索」' }}</div>
             <div class="empty-qs">
               <button v-for="q in examples" :key="q" type="button" class="empty-q"
-                :disabled="sending" @click="send(q)">{{ q }}</button>
+                :disabled="sending" @click="send(q)">
+                <svg viewBox="0 0 24 24" class="q-icon" aria-hidden="true">
+                  <path d="M12 2l1.9 5.6L19.5 9.5l-5.6 1.9L12 17l-1.9-5.6L4.5 9.5l5.6-1.9L12 2zM18 16l.8 2.2L21 19l-2.2.8L18 22l-.8-2.2L15 19l2.2-.8L18 16z" />
+                </svg>
+                <span class="q-title">{{ q }}</span>
+                <span class="q-hint">{{ exampleHint(q) }}</span>
+              </button>
             </div>
           </div>
 
@@ -89,6 +95,18 @@
                   <span v-else class="cite-doc">{{ c.title }}</span>
                   <span v-if="c.page" class="cite-pos">第 {{ c.page }} 页</span>
                   <span v-else-if="c.chunk_no" class="cite-pos">第 {{ c.chunk_no }} 段</span>
+                </div>
+              </div>
+
+              <div
+                v-if="msg.role === 'assistant' && !msg.streaming && msg.data_sources && msg.data_sources.length"
+                class="data-source-list"
+              >
+                <div class="data-source-title">数据来源</div>
+                <div v-for="(src, i) in msg.data_sources" :key="i" class="data-source-item">
+                  <span v-if="sourceField(src, 'table')" class="data-source-table">{{ sourceField(src, 'table') }}</span>
+                  <span v-if="sourceField(src, 'engine_version')" class="data-source-ver">{{ sourceField(src, 'engine_version') }}</span>
+                  <span v-if="sourceDay(src)" class="data-source-asof">截至 {{ sourceDay(src) }}</span>
                 </div>
               </div>
 
@@ -241,6 +259,35 @@ const EXAMPLES = {
   ]
 }
 
+// 推荐问题卡的静态副说明：只补语境，不改动 EXAMPLES 的提问文案。
+const EXAMPLE_HINTS = {
+  '有哪些班级可以看？': '列出你有权限的班级与人数口径',
+  'RJ2201 班有哪些红色预警学生？': '按预警等级筛出名单，人数由引擎计算',
+  '给我班级的整体学业情况': '看均分、及格率与预警分布的班级画像',
+  '公司制度里报销的住宿标准是多少？': '从制度原文检索条款，附出处可核对',
+  '帮我跑一遍班级周报': '汇总本周预警变化与待跟进学生',
+  '我这学期的学业预警情况怎么样？': '看哪些门次亮灯、分别差多少分',
+  '有哪些岗位适合我？为什么？': '按能力与岗位画像匹配，列出匹配依据',
+  '我和目标岗位之间差哪些能力？': '逐项对比技能缺口，给出补强顺序',
+  '报销的住宿标准是多少？': '从制度原文检索条款，附出处可核对',
+  '跑一遍求职体检': '汇总预警、技能与岗位差距，给出行动清单'
+}
+
+function exampleHint(question) {
+  return EXAMPLE_HINTS[question] || '点一下，让智能体按口径取数并给出依据'
+}
+
+// 数据来源片段：只认非空字符串，缺字段就返回空串，模板据此不渲染，避免 undefined 上屏。
+function sourceField(src, key) {
+  const value = src && typeof src === 'object' ? src[key] : ''
+  return typeof value === 'string' && value.trim() ? value.trim() : ''
+}
+
+function sourceDay(src) {
+  const text = sourceField(src, 'as_of')
+  return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : ''
+}
+
 const role = currentRole()
 const examples = computed(() => EXAMPLES[role] || EXAMPLES.student)
 
@@ -301,14 +348,13 @@ const currentCitations = computed(() => {
 })
 
 const deepThinkingHint = computed(() =>
-  '深度思考：后端 ChatIn 目前没有该参数，开启只会带上标记；' +
-  '要真正生效需后端接入 brain 多步规划'
+  '深度思考：让智能体先拆解问题再逐项取数，步骤更多、响应更慢；数值仍由确定性引擎给出'
 )
 
 const composeNote = computed(() => {
   const bits = []
   if (webSearch.value) bits.push('智能搜索已开：提问会同时检索外部网页，来源在右侧')
-  if (deepThinking.value) bits.push('深度思考已开（等待后端支持 brain 多步规划）')
+  if (deepThinking.value) bits.push('深度思考已开：会先拆解问题再逐项取数')
   return bits.length ? bits.join(' · ') : '数值类回答一律经 Critic 回查，不通过会降级为不含数字的安全话术'
 })
 
@@ -509,7 +555,7 @@ async function streamChat(payload, onEvent) {
   drain()
 }
 
-// 旧后端没有 /chat/stream 时退回一次性请求
+// 流式不可用时退回一次性请求，保证回答不中断
 async function sendOneShot(pending, content, history, started) {
   try {
     const { data } = await http.post('/chat', {
@@ -556,7 +602,7 @@ async function runWebSearch(text) {
     const { data } = await http.get('/web/search', { params: { q: text, top_k: 8 } })
     if (data?.configured === false) {
       searchAnswer.value = {}
-      searchError.value = data.error || '当前未配置联网搜索密钥，没有联网能力'
+      searchError.value = data.error || '当前未配置联网搜索密钥，本轮未检索外部网页'
     } else if (data?.error) {
       searchAnswer.value = {}
       searchError.value = data.error
@@ -568,7 +614,7 @@ async function runWebSearch(text) {
     searchAnswer.value = {}
     const status = err?.response?.status
     searchError.value = status === 404
-      ? '搜索接口尚未就绪（后端未实现 /web/search）'
+      ? '联网搜索（实验性）暂不可用：搜索服务未就绪'
       : '联网搜索失败'
   } finally {
     searchLoading.value = false
@@ -632,7 +678,7 @@ async function send(text) {
       term: term.value || null,
       session_id: sessionId.value,
       history,
-      // 后端 ChatIn 暂无该字段（Pydantic 会忽略未知字段）；接入后即生效
+      // 深度思考标记：随请求透传，供多步规划识别；数值仍由确定性引擎给出
       deep_thinking: Boolean(deepThinking.value)
     }, (name, data) => {
       if (name === 'status') {
@@ -1134,29 +1180,103 @@ onMounted(async () => {
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
+  width: 100%;
   margin-top: 8px;
   max-width: 680px;
 }
 
+/* 推荐问题卡：24px 图标 + 主文案 + 一行副说明；渐变竖条与光晕走 tech.css token。 */
 .empty-q {
-  min-height: 38px;
-  padding: 6px 13px;
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 3px;
+  align-items: center;
+  min-width: 0;
+  min-height: 58px;
+  padding: 10px 13px 10px 12px;
   border: 1px solid var(--bento-border);
-  border-radius: 999px;
+  border-radius: 12px;
   background: #ffffff;
-  font-size: 14px;
-  color: var(--bento-sub);
+  text-align: left;
   cursor: pointer;
   transition:
-    border-color 180ms var(--bento-ease),
-    background-color 180ms var(--bento-ease),
-    color 180ms var(--bento-ease);
+    transform 180ms var(--tech-ease, cubic-bezier(0.16, 1, 0.3, 1)),
+    opacity 180ms var(--tech-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.empty-q::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--tech-gradient);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms var(--tech-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.empty-q::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--tech-glow);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms var(--tech-ease, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
 .empty-q:hover:not(:disabled) {
-  border-color: var(--bento-accent);
-  background: var(--bento-accent-soft);
-  color: var(--bento-accent);
+  transform: translateY(-2px);
+}
+
+.empty-q:hover:not(:disabled)::before,
+.empty-q:hover:not(:disabled)::after {
+  opacity: 1;
+}
+
+.empty-q:focus-visible {
+  outline: 2px solid var(--bento-accent);
+  outline-offset: 2px;
+}
+
+.empty-q:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.q-icon {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: var(--bento-accent);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.q-title {
+  grid-column: 2;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--bento-text);
+}
+
+.q-hint {
+  grid-column: 2;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bento-sub);
 }
 
 /* 消息 */
@@ -1191,6 +1311,7 @@ onMounted(async () => {
 }
 
 .bubble {
+  position: relative;
   max-width: min(78%, 720px);
   padding: 11px 14px;
   border-radius: 14px;
@@ -1201,9 +1322,22 @@ onMounted(async () => {
   word-break: break-word;
 }
 
+/* assistant 气泡左侧靛蓝渐变竖条；只动边与底，正文字号行高不变。 */
+.msg.assistant > .bubble::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #123a8f, #3f70d4);
+  pointer-events: none;
+}
+
 .msg.user .bubble {
-  background: #1951c3;
-  color: #ffffff;
+  background: rgba(25, 81, 195, 0.06);
+  color: var(--bento-text);
 }
 
 .bubble-text {
@@ -1316,6 +1450,56 @@ onMounted(async () => {
 .cite-pos {
   font-size: 12.5px;
   color: var(--bento-mute);
+}
+
+/* 数据来源：口径对齐创新全景页的 source_table / engine_version / as_of，视觉比引用更轻。 */
+.data-source-list {
+  margin-top: 10px;
+  padding: 7px 10px;
+  border-left: 3px solid var(--bento-accent);
+  border-radius: 8px;
+  background: rgba(25, 81, 195, 0.04);
+  font-size: 12px;
+}
+
+.data-source-title {
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bento-sub);
+}
+
+.data-source-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 8px;
+  min-width: 0;
+  line-height: 1.7;
+}
+
+.data-source-table {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--cf-font-mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
+  font-size: 12px;
+  color: var(--bento-text);
+}
+
+.data-source-ver {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border: 1px solid rgba(25, 81, 195, 0.22);
+  border-radius: 999px;
+  background: rgba(25, 81, 195, 0.06);
+  font-size: 11.5px;
+  color: var(--bento-accent);
+  white-space: nowrap;
+}
+
+.data-source-asof {
+  font-size: 12px;
+  color: var(--bento-sub);
 }
 
 .bubble-foot {
@@ -1664,6 +1848,16 @@ onMounted(async () => {
     max-width: 88%;
   }
 
+  /* 390px 下推荐卡单列铺满，副说明换行不溢出。 */
+  .empty-qs {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .empty-q {
+    width: 100%;
+  }
+
   /* 输入区：三个开关 + 发送键在 390px 下会互相挤，发送键被压进第二行开关里。
      窄屏改成「输入框加高 → 开关一行 → 发送整行」。 */
   .compose-input {
@@ -1717,6 +1911,16 @@ onMounted(async () => {
   .asst-head > .ghost-btn {
     flex: 0 0 auto;
     white-space: nowrap;
+  }
+}
+
+/* 全量降级：位移与透明度变化都停掉，边框/底色仍保留（与 motion.css 口径一致）。 */
+@media (prefers-reduced-motion: reduce) {
+  .empty-q,
+  .empty-q::before,
+  .empty-q::after {
+    transition: none !important;
+    transform: none !important;
   }
 }
 </style>

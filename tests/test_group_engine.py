@@ -124,7 +124,7 @@ def test_ai_turn_prompt_reads_all_prior_turns():
 
     assert "我认为成本最要紧" in user and "我不同意" in user      # 之前全部发言进 prompt
     assert "学生最新发言" in user and "我认为成本最要紧" in user
-    assert "80~140" in system and "禁止重复" in system
+    assert "40~70" in system and "禁止重复" in system
     assert "数据派" in system and "赵敏" in system
     assert "本轮要求" in user
 

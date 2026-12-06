@@ -74,7 +74,7 @@ def test_invoke_falls_back_to_second_provider(monkeypatch):
         "deepseek": _Model(content="兜底回答"),
     }
 
-    def fake_cached(provider, _temperature):
+    def fake_cached(provider, _temperature, _timeout=60):
         calls.append(provider)
         return models[provider]
 
@@ -89,7 +89,7 @@ def test_invoke_falls_back_to_second_provider(monkeypatch):
 def test_generate_reply_returns_none_when_all_providers_down(monkeypatch):
     monkeypatch.setattr(llm, "provider_order", lambda **kw: ("spark", "deepseek"))
     monkeypatch.setattr(llm, "_cached_llm",
-                        lambda provider, _temperature: _Model(fail=True))
+                        lambda provider, _temperature, _timeout=60: _Model(fail=True))
     monkeypatch.setattr("app.audit.audit_event", lambda **kwargs: None)
     assert llm.generate_reply("student", system_prompt="s", user_prompt="u") is None
 
@@ -102,7 +102,7 @@ def test_stream_does_not_switch_after_partial_output(monkeypatch):
 
     monkeypatch.setattr(llm, "provider_order", lambda **kw: ("spark", "deepseek"))
     monkeypatch.setattr(llm, "_cached_llm",
-                        lambda provider, _temperature: PartialModel())
+                        lambda provider, _temperature, _timeout=60: PartialModel())
     monkeypatch.setattr("app.audit.audit_event", lambda **kwargs: None)
     with pytest.raises(RuntimeError):
         llm._invoke_stream("student", "s", "u", tag="test", on_token=lambda _t: None)
@@ -158,7 +158,7 @@ def test_invoke_privacy_local_only_calls_local(monkeypatch):
         seen_privacy.append(privacy)
         return ("local",)
 
-    def fake_cached(provider, _temperature):
+    def fake_cached(provider, _temperature, _timeout=60):
         calls.append(provider)
         return _Model(content="本地回答")
 

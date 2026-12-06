@@ -22,12 +22,16 @@ import pymysql
 from agents.career import context as career_context
 from app.config import Settings, get_settings
 from engine import assessment as assess
+from engine import attribution as attribution_engine   # 失分归因（考点→课程→分位，纯函数）
 from engine import campus_insight as campus_engine   # 校园行为洞察（个人/班级画像纯函数）
 from engine import career_guide, competition, elective, hybrid, job_search, profile, recommend, warning
 from engine import cert_guide as cert_engine            # 考证推荐（官方日期目录 + 规则打分）
 from engine import forecast as forecast_engine      # 学业预测（绩点/挂科/等级走向）
 from engine import grades as grades_engine          # 成绩聚合（纯函数）
 from engine import interview as interview_engine     # 模拟面试出题（题库优先、模板兜底）
+from engine import passport as passport_engine       # 能力护照（四维趋势纯函数）
+from engine import readiness as readiness_engine     # 岗位就绪度（岗位技能→课程→简历证据链）
+from engine.panel import dimension_percent, review   # 四维折算 / 圆桌分歧度（与实验室同源）
 from engine import kb_store, rag
 from engine import kg as kg_engine                  # 知识图谱（专业-课程-岗位-技能）
 from engine import question_bank as qbank           # 面试题库（与出题同源硬校验池）
@@ -35,7 +39,7 @@ from engine import teacher_career as teacher_career_engine  # 班级生涯报告
 from engine import web_search as web_engine
 from engine import workflow as workflow_engine
 from engine.career_rules import CAREER_ENGINE_VERSION
-from engine.rules import LEVELS
+from engine.rules import LEVEL_UNKNOWN, LEVELS
 from engine.store import DuckDBStore
 
 logger = logging.getLogger(__name__)
@@ -714,7 +718,7 @@ def save_warning_thresholds(
 
 
 def class_overview(ctx: ToolContext, class_name: str, term: str) -> dict[str, Any]:
-    """班级概貌：人数 / 均分 / 挂科率 / 预警分布 / 就业意向分布。"""
+    """班级概貌：人数 / 均分 / 挂科率 / 预警分布 / 学生自填职业意向（非就业统计）。"""
     ctx = _check_ctx(ctx)
     _require_teacher(ctx, "class_overview", str(class_name))
     term = _resolve_term(ctx, term)
@@ -770,8 +774,95 @@ def class_overview(ctx: ToolContext, class_name: str, term: str) -> dict[str, An
         "top_risk_students": top5,
         "employment_intent": _employment_intent(ctx, class_name, term),
         "career_intent": _career_intent_distribution(ctx, class_name),
+        # 口径限定：这两项都不是就业统计口径——
+        # career_intent 是「职业意向」表里学生自己填的志愿方向；
+        # employment_intent 是「岗位浏览日志」按岗位名归类的关注度。
+        # 任何上层渲染（模板稿 / LLM 草稿）都必须带上这层限定，
+        # 否则「就业意向 / 就业方向」会被教师读成就业率或去向落实。
+        "intent_caveat": ("职业意向为学生自填，不代表就业结果；就业方向来自岗位浏览日志，"
+                          "只反映关注方向，不代表投递、面试或录用"),
         "engine_version": warning.ENGINE_VERSION,
         "calc_version": profile.CALC_VERSION,
+        "tools_version": TOOLS_VERSION,
+    }
+
+
+_RISK_RANK_CAVEAT = ("按风险分排序，表示优先干预顺序，不是处分或毕业结论；"
+                     "数据不足的学生不参与排名")
+
+
+def _risk_metric_of(metrics: Mapping[str, Any]) -> dict[str, Any]:
+    """从引擎 metrics 里挑一项最能说明问题的指标，只返回引擎实际有值的那项。
+
+    优先级：出勤率（最直观）→ 挂科数（硬指标）→ 均分。都没有就不给这个键，
+    绝不填 0 或「暂无」占位。
+    """
+    for key, label in (("attendance_rate", "出勤率"), ("fail_count", "挂科数"), ("gpa", "均分")):
+        value = metrics.get(key)
+        if value is None:
+            continue
+        return {"key": key, "label": label, "value": value}
+    return {}
+
+
+def class_risk_rank(ctx: ToolContext, class_name: str = "", term: str | None = None,
+                    limit: int = 5) -> dict[str, Any]:
+    """班级优先干预名单：按风险分排序，每人带触发原因（引擎原文）。
+
+    与 class_overview 用同一个 warning.compute_class，口径完全一致；
+    区别是本工具保留 reasons 与 metrics，并**排除数据不足（灰档）的学生**——
+    没采集到数据不等于风险高，把这类人排进干预名单会让教师按错方向做工作。
+    """
+    ctx = _check_ctx(ctx)
+    _require_teacher(ctx, "class_risk_rank", str(class_name))
+    term = _resolve_term(ctx, term)
+    # 未点名班级：取本租户第一个有成绩的班（与 graph._default_class /
+    # teacher_agent._default_class 同口径），避免直接调用时空班级名报错。
+    if not str(class_name or "").strip():
+        rows = _query(
+            "SELECT s.`班级` AS class_name FROM `学生` s "
+            "JOIN `成绩` sc ON sc.`学生编号` = s.`编号` "
+            "WHERE s.`租户编号` = %s GROUP BY s.`班级` ORDER BY s.`班级` LIMIT 1",
+            (ctx.tenant_id,))
+        class_name = str(rows[0]["class_name"]) if rows else ""
+    _require_class(ctx, class_name, "class_risk_rank")
+    cap = max(1, min(int(limit or 5), 10))
+
+    results = warning.compute_class(ctx.tenant_id, class_name, term) or []
+    evaluated = len(results)
+    # 先按等级过滤，再排序：灰档的 risk_score 是覆盖率折算出来的，不能靠分数区分
+    scored = [r for r in results if str(r.get("level")) != LEVEL_UNKNOWN]
+    insufficient_count = evaluated - len(scored)
+
+    scored.sort(key=lambda x: (-float(x.get("risk_score") or 0.0), str(x.get("student_no") or "")))
+    items: list[dict[str, Any]] = []
+    for r in scored[:cap]:
+        item: dict[str, Any] = {
+            "student_no": str(r.get("student_no") or ""),
+            "name": str(r.get("name") or ""),
+            "risk_score": r.get("risk_score"),
+            "level": str(r.get("level") or ""),
+            # reasons 直接取引擎原文，最多 2 条，不改写、不润色
+            "reasons": [str(x) for x in (r.get("reasons") or [])][:2],
+            "coverage": r.get("coverage"),
+        }
+        metric = _risk_metric_of(r.get("metrics") or {})
+        if metric:
+            item["metric"] = metric
+        items.append(item)
+
+    _audit_call(ctx, "class_risk_rank", f"{class_name}/{term}",
+                {"evaluated": evaluated, "ranked": len(scored)})
+    return {
+        "capability_version": "agent-entry-v3",
+        "class_name": str(class_name),
+        "term": term,
+        "evaluated": evaluated,
+        "ranked": len(scored),
+        "insufficient_count": insufficient_count,
+        "items": items,
+        "caveat": _RISK_RANK_CAVEAT,
+        "engine_version": warning.ENGINE_VERSION,
         "tools_version": TOOLS_VERSION,
     }
 
@@ -811,7 +902,11 @@ def _career_intent_distribution(ctx: ToolContext, class_name: str) -> dict[str, 
 
 
 def _employment_intent(ctx: ToolContext, class_name: str, term: str) -> dict[str, Any]:
-    """就业意向：本班浏览/收藏过的岗位按方向聚合（取前 5）。"""
+    """岗位浏览关注度：本班浏览过的岗位按方向聚合（取前 5）。
+
+    口径：这是「浏览行为」的分布，不是就业意向、不是投递、不是录用；
+    rate = 该方向浏览数 ÷ 全部浏览数，是关注度占比，不可当就业率引用。
+    """
     rows = _query(
         "SELECT j.`岗位名称` AS title, COUNT(*) AS cnt "
         "FROM `岗位浏览日志` v "
@@ -827,12 +922,11 @@ def _employment_intent(ctx: ToolContext, class_name: str, term: str) -> dict[str
         counter[direction] = counter.get(direction, 0) + int(row.get("cnt") or 0)
     total = sum(counter.values())
     top = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    # 不返回 rate（该方向浏览数 ÷ 全部浏览数）：分母是浏览行为，四舍五入的占比
+    # 一旦进到答案里就会被读成「就业率」。消费方（含前端）只用 direction 与 views。
     return {
         "view_total": total,
-        "top_directions": [
-            {"direction": d, "views": c, "rate": round(c / total, 4) if total else None}
-            for d, c in top
-        ],
+        "top_directions": [{"direction": d, "views": c} for d, c in top],
     }
 
 
@@ -1981,7 +2075,9 @@ def class_roster(ctx: ToolContext, class_name: str) -> dict[str, Any]:
 # 「智能体统一入口」注册表（agent-entry-v1）：覆盖系统全部板块的只读工具，
 # 铁律不变——数值全部由 engine 确定性计算，工具层只做校验、取数与审计。
 TEACHER_TOOLS: tuple[str, ...] = (
-    "class_overview", "class_list", "student_profile", "warning_list", "career_gap",
+    # 教师端：班级概貌 / 风险排序（只读聚合，任教范围校验在工具内）
+    "class_overview", "class_risk_rank",
+    "class_list", "student_profile", "warning_list", "career_gap",
     "teacher_career_search",
     # 校园行为洞察（班级口径，样本截断 + 任教范围校验在工具内）
     "class_campus_insight",
@@ -2014,6 +2110,10 @@ STUDENT_TOOLS: tuple[str, ...] = (
     "search_jobs", "job_facets", "kg_major_skills", "kg_skill_jobs", "kg_path",
     # agent-entry-v2：招考公告 / 模拟面试历史（只本人）/ 面试题库
     "exam_notices", "exam_positions", "my_interviews", "question_bank_lookup",
+    # agent-entry-v3：面试失分归因（只本人；数值来自 engine.attribution，与实验室页面同源）
+    "my_interview_attribution",
+    # agent-entry-v3：岗位就绪度 / 能力护照（只本人；数值来自 engine.readiness / engine.passport）
+    "my_readiness", "my_passport",
 )
 
 
@@ -2662,6 +2762,313 @@ def my_interviews(ctx: ToolContext, limit: int = 8) -> dict[str, Any]:
     }
 
 
+# ----------------------------------------------------------------
+# 面试失分归因（学生端）：把 REST 层 interview_lab 的取数链路在工具层重写一遍。
+# 为什么重写而不是 import app.routers.interview_lab：agents → app 会形成反向依赖，
+# 且 router 内依赖 FastAPI 的 HTTPException 语义，工具层要的是结构化返回。
+# 口径一致性靠「同一份引擎」保证：评分用 engine.interview.score_answer，
+# 归因用 engine.attribution.attribute，两者与页面上看到的是同一份计算。
+# ----------------------------------------------------------------
+def _ia_rubric_of(question: Mapping[str, Any], job_skills: Sequence[str]) -> dict[str, Any]:
+    """取某题的评分要点：优先提纲里已存的（题库题带自己的考点），取不到才重算。
+
+    与 app/routers/interview.py:_rubric_of_q 同口径——题库考点若被通用关键词
+    覆盖，会出现「答对得分低、答偏得分高」，逐题分与页面就对不上了。
+    """
+    stored = question.get("rubric")
+    if isinstance(stored, Mapping) and stored.get("keywords") is not None:
+        return dict(stored)
+    return interview_engine.rubric_of(str(question.get("type") or "major"), job_skills)
+
+
+def _ia_evidence(resume: Mapping[str, Any], snapshot: Mapping[str, Any] | None) -> list[str]:
+    """评分证据集：简历原文（或自评）+ 岗位技能 + 经历描述。
+
+    与 app/routers/interview.py:_evidence 同口径——少拼一段会让 evidence_score
+    与落库的 `面试问答.评分` 不一致。
+    """
+    evidence = [str(resume.get("简历原文") or resume.get("self")
+                    or resume.get("自我评价") or "")]
+    evidence += [str(t) for t in (snapshot or {}).get("skill_tags") or []]
+    evidence += [str(e.get("desc") or "") for e in resume.get("experiences") or []
+                 if isinstance(e, Mapping) and e.get("desc")]
+    return [e for e in evidence if e.strip()]
+
+
+def _ia_resume(resume_id: int, tenant_id: int) -> dict[str, Any]:
+    """简历主表 + 实践经历（_ia_evidence 需要 experiences.desc）。查不到返回空字典。"""
+    rows = _query(
+        "SELECT * FROM `简历` WHERE `编号` = %s AND `租户编号` = %s",
+        (resume_id, tenant_id))
+    if not rows:
+        return {}
+    resume = dict(rows[0])
+    resume["experiences"] = _query(
+        "SELECT `类型` AS type, `名称` AS name, `角色` AS role, `起止时间` AS dates, "
+        "       `描述` AS `desc`, `成果` AS result "
+        "FROM `简历实践经历` WHERE `简历编号` = %s ORDER BY `排序号`",
+        (resume_id,))
+    return resume
+
+
+def _ia_courses(student_id: int, tenant_id: int) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """本人全部有成绩的课程（含同专业同年级分位）+ 同辈分布统计。
+
+    返回 (courses, cohort_stats)：
+      courses      = [{"course_id","name","credit","score","percentile"}]，percentile 为 0~100
+      cohort_stats = {课程名: {"mean","p25","p75","n"}}，给缺分位的课做估计
+    与 app/routers/interview_lab.py:_graded_courses 同口径：分位只跟「同专业同年级」
+    比，不跨专业、不跨年级。分数缺失保留 None，不填 0。
+    """
+    stu = _query("SELECT `专业` AS major, `年级` AS grade FROM `学生` "
+                 "WHERE `编号` = %s AND `租户编号` = %s", (student_id, tenant_id))
+    major = str((stu[0] if stu else {}).get("major") or "")
+    grade = str((stu[0] if stu else {}).get("grade") or "")
+
+    rows = _query(
+        "SELECT c.`编号` AS course_id, c.`课程名称` AS name, c.`学分` AS credit, "
+        "       MAX(g.`分数`) AS score "
+        "FROM `成绩` g JOIN `课程` c ON c.`编号` = g.`课程编号` "
+        "WHERE g.`学生编号` = %s GROUP BY c.`编号`, c.`课程名称`, c.`学分` "
+        "ORDER BY c.`学分` DESC, c.`编号`",
+        (student_id,))
+
+    dist: dict[int, list[float]] = {}
+    if major and grade:
+        peers = _query(
+            "SELECT g.`课程编号` AS cid, g.`分数` AS score "
+            "FROM `成绩` g JOIN `学生` st ON st.`编号` = g.`学生编号` "
+            "WHERE st.`专业` = %s AND st.`年级` = %s AND st.`租户编号` = %s "
+            "  AND g.`分数` IS NOT NULL",
+            (major, grade, tenant_id))
+        for r in peers:
+            score = _num_or_none(r.get("score"))
+            if score is None:
+                continue
+            dist.setdefault(int(r["cid"]), []).append(score)
+
+    courses: list[dict[str, Any]] = []
+    cohort: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        score = _num_or_none(r.get("score"))
+        cid = int(r["course_id"])
+        vals = sorted(dist.get(cid) or [])
+        pct = _percentile_of(score, vals)
+        name = str(r.get("name") or "")
+        courses.append({
+            "course_id": cid,
+            "name": name,
+            "credit": _num_or_none(r.get("credit")),
+            "score": score,
+            "percentile": pct,
+        })
+        if name and vals:
+            cohort[name] = _cohort_of(vals)
+    return courses, cohort
+
+
+def _num_or_none(value: Any) -> float | None:
+    """安全取数：布尔 / 空 / 非数字 / NaN 一律 None（缺失不冒充 0）。"""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if out != out else out
+
+
+def _percentile_of(score: float | None, values: Sequence[float]) -> float | None:
+    """同辈分位（0~100）：低于等于该分的比例。缺分数或缺样本返回 None。"""
+    if score is None or not values:
+        return None
+    below = sum(1 for v in values if v <= score)
+    return round(100.0 * below / len(values), 1)
+
+
+def _cohort_of(values: Sequence[float]) -> dict[str, Any]:
+    """同辈分布统计：均值、p25、p75、样本数（线性插值，确定性）。"""
+    ordered = sorted(float(v) for v in values)
+    n = len(ordered)
+
+    def _at(ratio: float) -> float:
+        if n == 1:
+            return ordered[0]
+        pos = ratio * (n - 1)
+        lo = int(pos)
+        hi = min(n - 1, lo + 1)
+        frac = pos - lo
+        return ordered[lo] * (1 - frac) + ordered[hi] * frac
+
+    return {"mean": round(sum(ordered) / n, 2),
+            "p25": round(_at(0.25), 2),
+            "p75": round(_at(0.75), 2),
+            "n": n}
+
+
+def my_interview_attribution(ctx: ToolContext, session_id: int | None = None) -> dict[str, Any]:
+    """本人最近一场（或指定场）模拟面试的失分归因：漏了哪个考点、对应哪门课、多少分。
+
+    数值全部来自 engine.attribution.attribute（与面试实验室页面同一份计算），
+    本函数只做取数与拼装。口径：分位是「同专业同年级该课分位」，不是录用概率。
+    """
+    ctx = _check_ctx(ctx)
+    _require_student(ctx, "my_interview_attribution", "self")
+    student_id = int(ctx.student_id or 0)
+    tenant_id = int(ctx.tenant_id)
+    version = "agent-entry-v3"
+
+    # ---- 1) 定场次：显式指定就校验归属；否则取最近一场已完成且总分非空 ----
+    if session_id is not None:
+        rows = _query(
+            "SELECT `编号` AS id, `学生编号` AS student_id, `状态` AS status "
+            "FROM `面试会话` WHERE `编号` = %s AND `租户编号` = %s",
+            (int(session_id), tenant_id))
+        if not rows or int(rows[0].get("student_id") or 0) != student_id:
+            _deny(ctx, "my_interview_attribution", str(session_id),
+                  "只能查看自己的面试归因")
+        sid = int(session_id)
+        if str(rows[0].get("status") or "") != "finished":
+            finished = _query(
+                "SELECT `当前轮次` AS cur_round, `最大轮次` AS max_round "
+                "FROM `面试会话` WHERE `编号` = %s AND `租户编号` = %s",
+                (sid, tenant_id))
+            cur = int((finished[0] if finished else {}).get("cur_round") or 0)
+            _audit_call(ctx, "my_interview_attribution", str(sid),
+                        {"available": False, "reason": "unfinished"})
+            return {"capability_version": version, "available": False,
+                    "reason": f"你有一场面试还没答完（第{cur}轮），答完才能做归因",
+                    "session_id": sid}
+    else:
+        rows = _query(
+            "SELECT `编号` AS id FROM `面试会话` "
+            "WHERE `租户编号` = %s AND `学生编号` = %s "
+            "  AND `状态` = 'finished' AND `总分` IS NOT NULL "
+            "ORDER BY `编号` DESC LIMIT 1",
+            (tenant_id, student_id))
+        if not rows:
+            # 区分「没有已完成」与「有但没答完」：后者给出可行动的提示
+            ongoing = _query(
+                "SELECT `编号` AS id, `当前轮次` AS cur_round FROM `面试会话` "
+                "WHERE `租户编号` = %s AND `学生编号` = %s AND `状态` = 'ongoing' "
+                "ORDER BY `编号` DESC LIMIT 1",
+                (tenant_id, student_id))
+            _audit_call(ctx, "my_interview_attribution", "self",
+                        {"available": False, "reason": "no_finished"})
+            if ongoing:
+                return {"capability_version": version, "available": False,
+                        "reason": f"你有一场面试还没答完（第{int(ongoing[0].get('cur_round') or 0)}轮），"
+                                  "答完才能做归因",
+                        "session_id": int(ongoing[0]["id"])}
+            return {"capability_version": version, "available": False,
+                    "reason": "还没有已完成的模拟面试，先去练一场再来看归因"}
+        sid = int(rows[0]["id"])
+
+    # ---- 2) 会话行 + 提纲 + 问答（全部限定本人 + 本租户）----
+    sess_rows = _query(
+        "SELECT `编号` AS id, `简历编号` AS resume_id, `岗位名称` AS job_title, "
+        "       `岗位要求快照` AS snapshot, `提纲` AS outline, `总分` AS total, "
+        "       `状态` AS status, `完成时间` AS finished_at "
+        "FROM `面试会话` WHERE `编号` = %s AND `租户编号` = %s AND `学生编号` = %s",
+        (sid, tenant_id, student_id))
+    if not sess_rows:
+        _deny(ctx, "my_interview_attribution", str(sid), "只能查看自己的面试归因")
+    sess = dict(sess_rows[0])
+    outline = _json_list(sess.get("outline"))
+    snapshot = _json_dict(sess.get("snapshot"))
+    job_skills = [str(s) for s in (snapshot.get("skill_tags") or []) if str(s).strip()]
+
+    answers = _query(
+        "SELECT `轮次` AS round_no, `学生回答` AS answer, `问题类型` AS qtype, "
+        "       `评分` AS score FROM `面试问答` WHERE `会话编号` = %s ORDER BY `轮次`",
+        (sid,))
+
+    # ---- 3) 逐题确定性评分（与答题时同一函数、同一 rubric、同一证据集）----
+    resume = _ia_resume(int(sess.get("resume_id") or 0), tenant_id)
+    evidence = _ia_evidence(resume, snapshot)
+    answer_by_round = {int(a.get("round_no") or 0): a for a in answers}
+    missed_by_round: dict[int, list[str]] = {}
+    for item in outline:
+        if not isinstance(item, Mapping):
+            continue
+        rnd = int(item.get("round") or 0)
+        if not rnd:
+            continue
+        ans = (answer_by_round.get(rnd) or {}).get("answer")
+        detail = interview_engine.score_answer(
+            ans, _ia_rubric_of(item, job_skills), evidence)
+        if detail and detail.get("keyword_missed"):
+            missed_by_round[rnd] = [str(k) for k in detail["keyword_missed"] if str(k).strip()]
+
+    # ---- 4) 课程 + 同专业同年级分位 → 交给归因引擎 ----
+    courses, cohort_stats = _ia_courses(student_id, tenant_id)
+    attribution = attribution_engine.attribute(missed_by_round, courses, cohort_stats)
+
+    _audit_call(ctx, "my_interview_attribution", str(sid),
+                {"items": len(attribution.get("items") or []),
+                 "missed_rounds": len(missed_by_round)})
+    return {
+        "capability_version": version,
+        "available": True,
+        "session_id": sid,
+        "job_title": str(sess.get("job_title") or ""),
+        "total": _num_or_none(sess.get("total")),
+        "finished_at": _fmt_dt(sess.get("finished_at")),
+        "attribution": attribution,
+        "as_of": _today(),
+    }
+
+
+def _json_list(raw: Any) -> list[Any]:
+    """MySQL JSON 列 → list；坏 JSON / 非数组一律空列表（不猜）。
+
+    面试会话.提纲 是 [{round,type,question,rubric}]，直接迭代字符串会把
+    '["..."]' 拆成单字符——与 app/routers/interview.py 的同名函数同口径。
+    """
+    if isinstance(raw, list):
+        return raw
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _json_dict(raw: Any) -> dict[str, Any]:
+    """MySQL JSON 列 → dict；坏 JSON / 非对象一律空字典（不猜）。"""
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _fmt_dt(value: Any) -> str | None:
+    """日期时间统一成 'YYYY-MM-DD HH:MM:SS'；缺失/非法返回 None。"""
+    if value is None:
+        return None
+    if hasattr(value, "strftime"):
+        try:
+            return value.strftime("%Y-%m-%d %H:%M:%S")
+        except (ValueError, AttributeError):
+            return None
+    text = str(value).strip()
+    return text or None
+
+
+def _today() -> str:
+    """当天日期（YYYY-MM-DD），用于标注口径的取数时点。"""
+    from datetime import date as _date
+
+    return _date.today().isoformat()
+
+
 def question_bank_lookup(ctx: ToolContext, query: str = "", family: str = "",
                          qtype: str = "", limit: int = 5) -> dict[str, Any]:
     """面试题库检索（师生通用）：命中题面/考点，每条带出处可回溯原文。
@@ -2701,3 +3108,176 @@ def question_bank_lookup(ctx: ToolContext, query: str = "", family: str = "",
         "bank_total": len(qbank.load_bank()),
         "hits": hits,
     }
+
+
+# ----------------------------------------------------------------
+# 岗位就绪度 / 能力护照（学生端，agent-entry-v3）
+# 与 interview_lab 页面共用同一份引擎：这里只取数与拼装，不重算任何分数。
+# 口径：就绪度描述「当前证据覆盖到什么程度」，不是录用概率；护照描述四维趋势，
+#       不是等级证书。缺失就如实走 available:false / engine 的 empty 结构。
+# ----------------------------------------------------------------
+def _resume_text_of(resume: Mapping[str, Any]) -> str:
+    """简历主表 + 实践经历拼成纯文本（判断「简历里有没有提这项技能」用）。
+
+    复用 _ia_resume 装好的字段；它没装的段落不臆造。Word XML 片段要清掉，
+    否则会污染技能匹配（与 interview_lab._resume_text_of 同口径）。
+    """
+    parts = [str(resume.get("简历原文") or ""), str(resume.get("自我评价") or ""),
+             str(resume.get("求职意向") or resume.get("意向方向") or "")]
+    for e in resume.get("experiences") or []:
+        if isinstance(e, Mapping):
+            parts.extend(str(e.get(k) or "") for k in ("type", "name", "role", "desc", "result"))
+    parts.extend(str(x) for x in resume.get("skills") or [])
+    raw = "\n".join(p for p in parts if p.strip())
+    raw = re.sub(r"<[^>]{0,500}>", " ", raw)
+    return raw.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+
+
+def _passport_dims(scores: Sequence[Mapping[str, Any] | None]) -> dict[str, float]:
+    """一场面试的四维百分制：已答题逐题折算后取均值；没答的维度不出现。"""
+    acc: dict[str, list[float]] = {}
+    for item in scores:
+        if not item:
+            continue
+        dp = dimension_percent(dict(item))
+        for key in ("content", "structure", "depth", "evidence"):
+            val = dp.get(key)
+            if val is not None:
+                acc.setdefault(key, []).append(float(val))
+    return {key: round(sum(vals) / len(vals), 2) for key, vals in acc.items() if vals}
+
+
+def my_readiness(ctx: ToolContext, job_id: str | None = None) -> dict[str, Any]:
+    """本人离某个岗位还差什么：岗位技能 → 课程成绩 → 简历证据链（engine.readiness 原样返回）。
+
+    岗位来源只有两处：显式 job_id 指向的岗位库记录，或本人最近一场已完成面试的
+    岗位要求快照。两处都没有就如实说没有可评估的岗位，不自己编一个岗位出来评估。
+    """
+    ctx = _check_ctx(ctx)
+    _require_student(ctx, "my_readiness", "self")
+    student_id = int(ctx.student_id or 0)
+    tenant_id = int(ctx.tenant_id)
+    version = "agent-entry-v3"
+
+    title = ""
+    industry: str | None = None
+    skills: list[str] = []
+
+    if job_id not in (None, ""):
+        try:
+            jid = int(job_id)
+        except (TypeError, ValueError):
+            jid = 0
+        rows = _query(
+            "SELECT `岗位名称` AS title, `行业` AS industry, `技能标签` AS skill_tags "
+            "FROM `岗位` WHERE `编号` = %s", (jid,)) if jid > 0 else []
+        if not rows:
+            _audit_call(ctx, "my_readiness", str(job_id),
+                        {"available": False, "reason": "job_not_found"})
+            return {"capability_version": version, "available": False,
+                    "reason": f"没有找到岗位 {job_id}：可以说一个岗位名，或先做一场模拟面试"}
+        row = rows[0]
+        title = str(row.get("title") or "")
+        industry = str(row.get("industry") or "") or None
+        skills = [str(s) for s in _json_list(row.get("skill_tags")) if str(s).strip()]
+    else:
+        rows = _query(
+            "SELECT `岗位名称` AS title, `岗位要求快照` AS snapshot FROM `面试会话` "
+            "WHERE `租户编号` = %s AND `学生编号` = %s AND `状态` = 'finished' "
+            "ORDER BY `编号` DESC LIMIT 1", (tenant_id, student_id))
+        if not rows:
+            _audit_call(ctx, "my_readiness", "self", {"available": False, "reason": "no_job"})
+            return {"capability_version": version, "available": False,
+                    "reason": "还没有可评估的岗位：可以说一个岗位名，或先做一场模拟面试"}
+        row = rows[0]
+        title = str(row.get("title") or "")
+        snapshot = _json_dict(row.get("snapshot"))
+        skills = [str(s) for s in (snapshot.get("skill_tags") or []) if str(s).strip()]
+
+    courses, _cohort_stats = _ia_courses(student_id, tenant_id)
+    resumes = _query(
+        "SELECT `编号` AS id FROM `简历` WHERE `学生编号` = %s AND `租户编号` = %s "
+        "  AND `状态` = 'active' ORDER BY `版本号` DESC LIMIT 1", (student_id, tenant_id))
+    resume = _ia_resume(int(resumes[0]["id"]), tenant_id) if resumes else {}
+    catalog = [str(r.get("name")) for r in _query(
+        "SELECT DISTINCT `课程名称` AS name FROM `课程`", ())
+        if r.get("name")]
+
+    readiness = readiness_engine.assess(
+        {"title": title, "industry": industry, "skills": skills},
+        courses, _resume_text_of(resume), catalog)
+    _audit_call(ctx, "my_readiness", str(job_id or "self"),
+                {"available": True, "job_title": readiness.get("job_title"),
+                 "readiness": readiness.get("readiness")})
+    return {"capability_version": version, "available": True,
+            "job_title": str(readiness.get("job_title") or ""),
+            "readiness": readiness, "as_of": _today()}
+
+
+def my_passport(ctx: ToolContext) -> dict[str, Any]:
+    """本人能力护照：逐场算四维分，交给 engine.passport.build_passport 出趋势与徽章。
+
+    只统计本人 `状态='finished'` 的面试，按创建时间正序（与 interview_lab 页面同顺序）。
+    没有已完成面试时直接返回引擎的 empty 结构，不自己造空对象。
+    """
+    ctx = _check_ctx(ctx)
+    _require_student(ctx, "my_passport", "self")
+    student_id = int(ctx.student_id or 0)
+    tenant_id = int(ctx.tenant_id)
+
+    sessions = _query(
+        "SELECT `编号` AS id, `岗位名称` AS job_title, `总分` AS total, "
+        "       `创建时间` AS created_at, `完成时间` AS finished_at, `提纲` AS outline, "
+        "       `简历编号` AS resume_id, `岗位要求快照` AS snapshot "
+        "FROM `面试会话` WHERE `租户编号` = %s AND `学生编号` = %s AND `状态` = 'finished' "
+        "ORDER BY `创建时间`", (tenant_id, student_id))
+
+    by_sid: dict[int, dict[int, dict[str, Any]]] = {}
+    if sessions:
+        ids = [int(s["id"]) for s in sessions]
+        qa = _query(
+            "SELECT `会话编号` AS sid, `轮次` AS round_no, `学生回答` AS answer "
+            "FROM `面试问答` WHERE `会话编号` IN (" + ",".join(["%s"] * len(ids)) + ") "
+            "ORDER BY `会话编号`, `轮次`", tuple(ids))
+        for r in qa:
+            by_sid.setdefault(int(r["sid"]), {})[int(r.get("round_no") or 0)] = r
+
+    rows: list[dict[str, Any]] = []
+    resume_cache: dict[int, dict[str, Any]] = {}
+    for sess in sessions:
+        sid = int(sess["id"])
+        outline = _json_list(sess.get("outline"))
+        snapshot = _json_dict(sess.get("snapshot"))
+        skills = [str(x) for x in (snapshot.get("skill_tags") or []) if str(x).strip()]
+        rid = int(sess.get("resume_id") or 0)
+        if rid not in resume_cache:
+            resume_cache[rid] = _ia_resume(rid, tenant_id) if rid else {}
+        evidence = _ia_evidence(resume_cache[rid], snapshot)
+
+        amap = by_sid.get(sid, {})
+        pairs = [(o, amap.get(int(o.get("round") or 0))) for o in outline
+                 if isinstance(o, Mapping)]
+        scores = [interview_engine.score_answer(
+            (a or {}).get("answer"), _ia_rubric_of(o, skills), evidence) for o, a in pairs]
+        dims = _passport_dims(scores)
+
+        total = _num_or_none(sess.get("total"))
+        if total is None:
+            agg = interview_engine.aggregate(scores, outline)
+            total = _num_or_none((agg or {}).get("total"))
+
+        spread = (review(scores, outline, skills).get("consensus") or {}).get("spread")
+        rows.append({
+            "session_id": sid,
+            "date": str(sess.get("finished_at") or sess.get("created_at") or "")[:10],
+            "total": total,
+            "job_title": sess.get("job_title"),
+            "dims": dims,
+            "probes": sum(1 for o in outline
+                          if isinstance(o, Mapping) and o.get("probe_of")),
+            "spread": float(spread or 0),
+        })
+
+    passport = passport_engine.build_passport(rows, None)
+    _audit_call(ctx, "my_passport", "self", {"sessions": len(rows)})
+    return {"capability_version": "agent-entry-v3", "passport": passport}

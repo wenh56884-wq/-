@@ -28,9 +28,9 @@
             </span>
             <div class="xh-who">
               <b class="xh-who__name">启小航</b>
-              <span class="xh-who__role">{{ grade }}新生引导员</span>
+              <span class="xh-who__role">{{ role === 'teacher' ? '教师入门引导员' : grade + '新生引导员' }}</span>
             </div>
-            <span class="xh-progress">{{ currentStep + 1 }}<i>/</i>{{ steps.length }}</span>
+            <span class="xh-progress">{{ currentStep + 1 }}<i>/</i>{{ activeSteps.length }}</span>
             <button type="button" class="xh-close" aria-label="跳过新生引导" @click="skip">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
             </button>
@@ -47,7 +47,7 @@
             <button type="button" class="xh-skip" @click="skip">跳过引导</button>
             <div class="xh-foot__right">
               <div class="xh-dots" aria-hidden="true">
-                <span v-for="(s, i) in steps" :key="i"
+                <span v-for="(s, i) in activeSteps" :key="i"
                   :class="{ 'is-on': i === currentStep, 'is-done': i < currentStep }" />
               </div>
               <button v-if="currentStep > 0" type="button" class="xh-btn xh-btn--ghost" @click="previous">
@@ -65,29 +65,99 @@
   </Teleport>
 </template>
 
+<script>
+import { shallowRef } from 'vue'
+
+// 沿用学生端既有版本常量；角色与身份一起进 key，师生进度互不覆盖。
+export const GUIDE_STORAGE_VERSION = 'v1'
+
+// 全局重放指令：顶栏按钮 / ?tour=1 只递增这个计数，带 replay-target 的实例响应。
+export const GUIDE_REPLAY = shallowRef(0)
+export const GUIDE_REPLAY_ROLE = shallowRef('student')
+export function requestGuideReplay(role) {
+  GUIDE_REPLAY_ROLE.value = role === 'teacher' ? 'teacher' : 'student'
+  GUIDE_REPLAY.value += 1
+}
+
+export function guideStorageKey(role) {
+  const idKey = role === 'teacher' ? 'qh_tenant_id' : 'qh_student_no'
+  const id = localStorage.getItem(idKey) || 'anonymous'
+  return `qh_freshman_guide_${role}_${GUIDE_STORAGE_VERSION}_${id}`
+}
+
+// 教师端 6 步：本页三段用 data-tour 锚点，其余用侧栏导航锚点。
+export const TEACHER_GUIDE_STEPS = [
+  {
+    target: '[data-tour="teacher-overview"]',
+    eyebrow: '第 1 步 · 看全班',
+    title: '班级总览：先看全班概貌',
+    text: '名册、成绩、预警三个板块都收在这里，默认打开就是全班概貌。先整体扫一眼，再决定重点看谁。'
+  },
+  {
+    target: '[data-tour="teacher-warning"]',
+    eyebrow: '第 2 步 · 找重点',
+    title: '预警名单：谁需要优先关注',
+    text: '红色、橙色学生会自动列出来，每人旁边都带触发原因。点开学生还能看四维画像，干预有据可依。'
+  },
+  {
+    target: '.side-item[href="/teacher/innovation"]',
+    eyebrow: '第 3 步 · 看供给',
+    title: '创新全景：岗位供给与匹配',
+    text: '这张看板汇总全班岗位供给与匹配情况，每张卡都标了来源表和引擎版本，口径可核对。'
+  },
+  {
+    target: '.side-item[href="/teacher/campus"]',
+    eyebrow: '第 4 步 · 看行为',
+    title: '校园行为洞察：不止看成绩',
+    text: '到馆、一卡通、考勤构成行为面证据，和成绩、预警互相印证，避免只凭分数下判断。'
+  },
+  {
+    target: '.side-item[href="/teacher/approvals"]',
+    eyebrow: '第 5 步 · 走流程',
+    title: '流程审批：把干预落成动作',
+    text: '学生发起的申请在这里处理。审批留痕，后续跟进有记录。'
+  },
+  {
+    target: '.side-item[href="/teacher/assistant"]',
+    eyebrow: '第 6 步 · 随时问',
+    title: 'AI 助手：一句话要出干预排序',
+    text: '直接问「我们班谁最需要干预」，助手会给出带原因的优先干预排序；数值仍由确定性引擎给出。',
+    tip: '顶栏的「新手指导」可以随时把这段引导重新拉起来。'
+  }
+]
+</script>
+
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
 const props = defineProps({
   open: { type: Boolean, default: false },
-  grade: { type: String, default: '大一' }
+  grade: { type: String, default: '大一' },
+  // 'student' 用内置学生步骤；'teacher' 用 TEACHER_GUIDE_STEPS。
+  role: { type: String, default: 'student' },
+  // 自定义步骤：给了就用它，缺省行为与原来完全一致。
+  steps: { type: Array, default: null },
+  // 只有顶栏挂的那一份实例响应全局重放，页面内的自动引导实例不受影响。
+  replayTarget: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['complete', 'skip'])
+const emit = defineEmits(['complete', 'skip', 'request-open'])
 
 // ------------------------------------------------------------------
 // 步骤脚本：target 指向页面上的真实元素，由小助手逐一介绍并挖洞高亮。
 // 最后一步无目标（收尾致辞），主按钮变成「去选方向」直接带用户去操作。
 // ------------------------------------------------------------------
-const steps = [
+const STUDENT_STEPS = [
   {
-    target: '.assistant-fab',
+    // 宠物立绘由 PetSprite 渲染（.pet-root 固定在右下角）；旧类 .assistant-fab 已不存在
+    target: '.pet-root',
     eyebrow: `第 1 步 · 认识我`,
     title: '欢迎来到启航生涯规划',
     text: '我是你的小助手启小航，接下来跟着我的步伐来认识它吧～右下角这个小家伙就是我，以后有任何问题，点它就能找到我。'
   },
   {
-    target: '.page-hero',
+    // 首页头卡：RouteHero 渲染为 .route-hero；旧类 .page-hero 已随页头改版移除
+    target: '.route-hero',
     eyebrow: '第 2 步 · 看结论',
     title: '首页已经替你算好了这学期',
     text: '这张卡是你的本学期结论：预警等级、风险分、已匹配岗位。所有数字都由引擎实算，每一个都查得到出处。',
@@ -125,8 +195,12 @@ const bubbleHeight = ref(0)
 let rafId = 0
 let ro = null
 
-const activeStep = computed(() => steps[currentStep.value])
-const isLastStep = computed(() => currentStep.value === steps.length - 1)
+// 外部 steps 优先；未传时按角色选教师/学生内置步骤，学生端零变化。
+const activeSteps = computed(() =>
+  props.steps?.length ? props.steps : (props.role === 'teacher' ? TEACHER_GUIDE_STEPS : STUDENT_STEPS)
+)
+const activeStep = computed(() => activeSteps.value[currentStep.value])
+const isLastStep = computed(() => currentStep.value === activeSteps.value.length - 1)
 const primaryLabel = computed(() =>
   activeStep.value.cta || (isLastStep.value ? '完成' : '下一步'))
 
@@ -153,7 +227,9 @@ const bubbleWidth = 348
 const bubbleLayout = computed(() => {
   const vw = window.innerWidth
   const vh = window.innerHeight
-  const bw = Math.min(bubbleWidth, vw - EDGE * 2)
+  // 390 这类窄屏贴底近乎全宽，两侧各留 12px，既不溢出也不挤成一条
+  const narrow = vw <= 420
+  const bw = narrow ? vw - 24 : Math.min(bubbleWidth, vw - EDGE * 2)
   const bh = bubbleHeight.value || 260
 
   // 移动端 / 无目标：底部停靠（不遮页面正中）
@@ -162,7 +238,7 @@ const bubbleLayout = computed(() => {
       placement: 'dock',
       style: {
         width: `${bw}px`,
-        left: `${Math.max(EDGE, (vw - bw) / 2)}px`,
+        left: `${narrow ? 12 : Math.max(EDGE, (vw - bw) / 2)}px`,
         top: 'auto',
         bottom: `${EDGE}px`
       }
@@ -266,7 +342,7 @@ function spotRect(el) {
 
 function track() {
   rafId = 0
-  const step = steps[currentStep.value]
+  const step = activeSteps.value[currentStep.value]
   const vw = window.innerWidth
   if (!step?.target || vw < 720) { hole.value = null; measure(); return }
   const el = pickEl(step.target)
@@ -280,7 +356,7 @@ function scheduleTrack() {
 }
 
 function bringTargetIntoView() {
-  const step = steps[currentStep.value]
+  const step = activeSteps.value[currentStep.value]
   if (!step?.target) return
   const el = pickEl(step.target)
   if (!el) return
@@ -349,6 +425,19 @@ watch(currentStep, async () => {
   setTimeout(() => { bringTargetIntoView(); scheduleTrack() }, 360)
   setTimeout(scheduleTrack, 700)
   primaryButton.value?.focus()
+})
+
+// 顶栏「新手指导」/ ?tour=1 只动全局计数；只有 replay-target 实例拉起，
+// 页面内负责"首次自动弹"的实例不会被同一条指令重复打开。
+// 防叠层：重放指令到达时，非 replay-target 实例若正开着（首次自动弹）先自行关闭，
+// 保证同一时刻全场最多只有一个引导实例——否则两层遮罩互相挡、点洞会串实例。
+watch(GUIDE_REPLAY, () => {
+  if (GUIDE_REPLAY_ROLE.value !== props.role) return
+  if (!props.replayTarget) {
+    if (props.open) emit('skip')
+    return
+  }
+  emit('request-open')
 })
 
 onBeforeUnmount(() => {
@@ -697,6 +786,9 @@ onBeforeUnmount(() => {
   .xh-fade-leave-active .xh-bubble,
   .xh-mascot,
   .xh-mascot__eye,
-  .xh-hole__ring { transition: none !important; animation: none !important; }
+  .xh-hole__ring,
+  .xh-dots span,
+  .xh-close,
+  .xh-btn { transition: none !important; animation: none !important; }
 }
 </style>

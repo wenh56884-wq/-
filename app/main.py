@@ -29,6 +29,7 @@ from app.auth import (
 )
 from app.config import get_settings
 from app.logging_config import get_logger
+from app.routers import applications as applications_router
 from app.routers import assessment as assessment_router
 from app.routers import career as career_router
 from app.routers import cert as cert_router
@@ -97,7 +98,8 @@ def _run_chat(ctx: ToolContext, body: ChatIn) -> dict:
         from app.chat_service import QuotaExceeded
 
         try:
-            return chat_service.handle(ctx, body.query, body.term, body.session_id, body.history)
+            return chat_service.handle(ctx, body.query, body.term, body.session_id,
+                                       body.history, deep_thinking=body.deep_thinking)
         except QuotaExceeded as exc:
             # 配额用尽要原样透出，不能掉进下面的「图调用兜底」绕过配额
             return {"answer": str(exc), "degraded": False, "session_id": None,
@@ -120,7 +122,8 @@ def _run_chat(ctx: ToolContext, body: ChatIn) -> dict:
     try:
         return run_chat(ctx, body.query, term=body.term,
                         history=[{"role": turn.role, "text": turn.text}
-                                 for turn in (body.history or [])])
+                                 for turn in (body.history or [])],
+                        deep_thinking=body.deep_thinking)
     except Exception:
         logger.exception("chat pipeline failed")
         audit_event(
@@ -172,6 +175,7 @@ def create_app() -> FastAPI:
     # 因此不会影响 /chat/stream 的 SSE 和视频/字体。
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 
+    app.include_router(applications_router.router)
     app.include_router(assessment_router.router)
     app.include_router(teacher_router.router)
     app.include_router(student_router.router)
@@ -374,8 +378,8 @@ try:
 except Exception:  # 同步模块异常不能拖垮接口服务
     logger.exception("competition sync startup failed")
 
-# 后台周更：招考公告（考公 / 考编 / 考研）每周抓一次并增量入库
-# 间隔由 RECRUIT_SYNC_HOURS 控制（默认 168 小时 = 一周；0 关闭）
+# 后台日更：招考公告（考公 / 考编 / 考研）每天抓一次并增量入库
+# 间隔由 RECRUIT_SYNC_HOURS 控制（默认 24 小时 = 每天；0 关闭）
 try:
     from app.recruit_sync import start_background_sync as start_recruit_sync
 
@@ -384,7 +388,7 @@ except Exception:
     logger.exception("recruit sync startup failed")
 
 # 后台同步：国考职位（《招考简章》年度数据）定期增量入库
-# 间隔由 GUOKAO_SYNC_HOURS 控制（默认 168 小时 = 一周；0 关闭）
+# 间隔由 GUOKAO_SYNC_HOURS 控制（默认 24 小时 = 每天；0 关闭）
 try:
     from app.guokao_sync import start_background_sync as start_guokao_sync
 

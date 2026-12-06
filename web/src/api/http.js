@@ -3,6 +3,37 @@ import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 
 import router from '../router'
 
+// 全局错误提示：同一文案 3 秒内只弹一次（按文案区分，不同错误互不压制）。
+const ERROR_TOAST_WINDOW_MS = 3000
+const lastErrorToastAt = new Map()
+
+function showErrorOnce(message) {
+  const now = Date.now()
+  const last = lastErrorToastAt.get(message)
+  if (last !== undefined && now - last < ERROR_TOAST_WINDOW_MS) return
+  lastErrorToastAt.set(message, now)
+  ElMessage.error(message)
+}
+
+// 按 error 判型：网络不通 / 超时 / 5xx / 4xx 各有明确口径，不再一律叫「服务内部错误」。
+function messageOf(error, status, detail) {
+  const code = error?.code
+  const text = typeof error?.message === 'string' ? error.message : ''
+  if (code === 'ERR_NETWORK' || text.includes('Network Error')) {
+    return '连不上服务器：请确认后端服务已启动（端口 8000）'
+  }
+  if (code === 'ECONNABORTED') {
+    return '请求超时：数据量可能较大，请稍后重试'
+  }
+  if (error?.response) {
+    if (status >= 500) return `服务内部错误（HTTP ${status}），请联系运维查看日志`
+    if (status >= 400 && status < 500) {
+      return typeof detail === 'string' && detail ? detail : `请求失败（HTTP ${status}）`
+    }
+  }
+  return typeof detail === 'string' ? detail : '请求失败'
+}
+
 // axios 实例：开发态走 /api（Vite proxy rewrite 到后端根路径）；
 // 生产构建由 FastAPI 同源托管，后端路由没有 /api 前缀，故直接走根路径
 const http = axios.create({
@@ -60,7 +91,7 @@ http.interceptors.response.use(
       }
     }
     if (status === 401) {
-      ElMessage.error('登录已失效，请重新登录')
+      showErrorOnce('登录已失效，请重新登录')
       clearSession()
       router.push('/login')
       return Promise.reject(error)
@@ -70,7 +101,7 @@ http.interceptors.response.use(
     if (String(error?.config?.url || '').startsWith('/pet/')) {
       return Promise.reject(error)
     }
-    ElMessage.error(typeof detail === 'string' ? detail : '请求失败')
+    showErrorOnce(messageOf(error, status, detail))
     return Promise.reject(error)
   }
 )

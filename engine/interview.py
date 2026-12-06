@@ -79,7 +79,12 @@ _RUBRIC_KEYWORDS: dict[str, tuple[tuple[str, ...], ...]] = {
         ("希望", "期望", "想要", "渴望"),          # 意愿
         ("目标", "方向", "追求", "理想"),          # 目标感
     ),
-    "major": (),     # 动态：技能标签 / 课程名（按简历/岗位实词匹配，不扩词）
+    "major": (
+        ("掌握", "学过", "熟悉", "了解", "理解", "会用", "会写", "会做"),          # 学习状态
+        ("课程", "教材", "课堂", "原理", "理论", "基础", "专业课"),                # 课程与理论
+        ("实验", "实践", "课设", "实训", "上机", "作业", "实习"),                  # 动手经历
+        ("应用", "用来", "用于", "实现", "完成", "优化", "排查", "搭建", "写过"),  # 实际应用
+    ),
     "project": (
         ("角色", "职责", "分工", "承担"),          # 承担角色
         ("负责", "主导", "推动", "牵头", "落地"),  # 主导动作（任务示例）
@@ -100,8 +105,19 @@ _RUBRIC_KEYWORDS: dict[str, tuple[tuple[str, ...], ...]] = {
         ("复盘", "总结", "回顾", "反思"),          # 复盘
         ("反馈", "回报", "同步", "汇报"),          # 反馈闭环
     ),
-    "stress": (),    # 只看结构与长度（抗压题无标准答案）
-    "counter": (),   # 反问环节不打分，只记录
+    # 抗压题无标准答案，但可观察行为可判：承认事实 → 给可核对证据 → 说调整动作
+    "stress": (
+        ("承认", "确实", "不足", "差距", "短板", "经验不够", "理解您"),  # 承认事实
+        ("事实", "数据", "案例", "经历", "做过", "证明", "结果", "数字"),  # 给可核对证据
+        ("调整", "改进", "提升", "补习", "复盘", "请教", "求助", "下一步"),  # 说调整动作
+    ),
+    # 反问环节按「问得实不实」打分：问岗位/团队实质问题得分，问薪资假期或答「没有问题」不得分
+    # （与 engine/shadow.py 失分点口径一致）
+    "counter": (
+        ("岗位", "职位", "职责", "团队", "业务", "部门", "考核", "成长", "培训", "晋升"),  # 问实质
+        ("请问", "想了解", "想问", "能否", "可以介绍", "想请教", "想知道"),              # 求问表达
+        ("目前", "日常", "前三个月", "入职后", "具体", "实际"),                        # 问得具体
+    ),
 }
 
 # 结构分标记（STAR / 分点叙述）
@@ -370,10 +386,28 @@ def rubric_from_bank(hit: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def rubric_of(qtype: str, job_skills: Sequence[str]) -> dict[str, Any]:
-    """评分要点（引擎逐词核对）：关键词 + 结构标记 + 深度档。"""
+    """评分要点（引擎逐词核对）：关键词 + 结构标记 + 深度档。
+
+    major 的考点 = 4 个通用考点 + 至多 2 个岗位技能（分母 4/5/6）。
+    通用考点恒在，岗位技能只是追加：岗位没给技能标签时仍有 4 个通用考点可答，
+    不会退化成「只有两个硬词」导致同一份好答案分数崩塌。
+    """
     kws = [g[0] for g in _RUBRIC_KEYWORDS.get(qtype, ())]
     if qtype == "major":
-        kws = [str(s) for s in job_skills][:4] or ["课程", "掌握"]
+        kws = [g[0] for g in _RUBRIC_KEYWORDS["major"]]
+        extra: list[str] = []
+        for raw in job_skills:
+            skill = str(raw or "").strip()
+            key = _norm(skill)
+            if not key or skill in extra:
+                continue
+            # 与通用考点同名的技能不再单列，否则同一个词会被两个考点双计
+            if any(key == _norm(k) or key in _norm(k) or _norm(k) in key for k in kws):
+                continue
+            extra.append(skill)
+            if len(extra) >= 2:
+                break
+        kws = kws + extra
     return {"keywords": kws, "struct_marks": list(_STRUCT_MARKS),
             "weight": QUESTION_TYPES[qtype]["weight"], "label": QUESTION_TYPES[qtype]["label"],
             "type": qtype}

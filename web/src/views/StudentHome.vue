@@ -356,28 +356,45 @@
 
     <el-card ref="warningCard" v-loading="warningLoading" shadow="never" class="info-card bento-span-2 qh-reveal" :style="{ '--qh-index': 5 }">
       <div class="card-title">本人信息</div>
-      <el-descriptions class="profile-descriptions" :column="3" border size="small">
-        <el-descriptions-item label="学号">{{ warning.student_no || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="姓名">{{ warning.name || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="学期">{{ warning.term || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="预警等级">
-          <el-tag :type="levelType(warning.level)" effect="dark">{{ levelText(warning.level) }}</el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item label="风险分">
-          <span class="risk-score"><count-number :value="warning.risk_score" /></span>
-        </el-descriptions-item>
-        <el-descriptions-item label="可用指标">
-          {{ warning.coverage ?? '-' }} 项
-          <span v-if="warning.missing?.length" class="missing">（缺失：{{ warning.missing.join('、') }}）</span>
-        </el-descriptions-item>
-      </el-descriptions>
+      <div class="id-card-head">
+        <span class="id-avatar" aria-hidden="true">启</span>
+        <span class="id-card-copy">
+          <strong class="id-card-name">{{ warning.name || '-' }} · {{ warning.student_no || '-' }}</strong>
+          <span class="id-card-sub">重庆财经学院 · {{ warning.term || '-' }}</span>
+        </span>
+      </div>
+      <div class="profile-id-grid">
+        <div class="pid-cell">
+          <span class="pid-label">学号</span><span class="pid-value">{{ warning.student_no || '-' }}</span>
+        </div>
+        <div class="pid-cell">
+          <span class="pid-label">姓名</span><span class="pid-value">{{ warning.name || '-' }}</span>
+        </div>
+        <div class="pid-cell">
+          <span class="pid-label">学期</span><span class="pid-value">{{ warning.term || '-' }}</span>
+        </div>
+        <div class="pid-cell">
+          <span class="pid-label">预警等级</span>
+          <span class="pid-value">
+            <el-tag class="pid-level" :type="levelType(warning.level)" effect="dark">{{ levelText(warning.level) }}</el-tag>
+          </span>
+        </div>
+        <div class="pid-cell">
+          <span class="pid-label">风险分</span>
+          <span class="pid-value risk-score"><count-number :value="warning.risk_score" /></span>
+        </div>
+        <div class="pid-cell">
+          <span class="pid-label">可用指标</span>
+          <span class="pid-value">{{ warning.coverage ?? '-' }} 项
+            <span v-if="warning.missing?.length" class="missing">（缺失：{{ warning.missing.join('、') }}）</span>
+          </span>
+        </div>
+      </div>
 
       <div class="card-title reason-title">预警归因</div>
       <el-empty v-if="warningLoading === false && !(warning.reasons || []).length" description="本学期暂无触发项" />
       <div v-else class="reason-line">
-        <el-tag v-for="(item, index) in warning.reasons || []" :key="index" type="danger" effect="plain">
-          {{ item }}
-        </el-tag>
+        <span v-for="(item, index) in warning.reasons || []" :key="index" class="reason-chip">{{ item }}</span>
       </div>
 
       <div class="card-title reason-title">本人指标</div>
@@ -416,7 +433,7 @@
               <span v-else class="profile-job-hit">{{ item.hit_items?.[0] || item.advice || '推荐理由详见岗位详情' }}</span>
             </span>
           </span>
-          <span class="profile-job-score"><b>{{ fmtScore(item.final_score) }}</b>匹配分<span class="profile-job-arrow" aria-hidden="true">↗</span></span>
+          <span class="profile-job-score"><b class="qh-tech-gradient-text">{{ fmtScore(item.final_score) }}</b>匹配分<span class="profile-job-arrow" aria-hidden="true">↗</span></span>
         </button>
       </div>
       <div class="engine-line">推荐引擎 {{ recs.engine_version || '-' }} · 只展示接口已返回的推荐结果</div>
@@ -658,7 +675,7 @@ import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import http from '../api/http'
 import router from '../router'
 import CareerRoute from '../components/career/CareerRoute.vue'
-import FreshmanGuide from '../components/FreshmanGuide.vue'
+import FreshmanGuide, { guideStorageKey } from '../components/FreshmanGuide.vue'
 import RouteHero from '../components/brand/RouteHero.vue'
 import { useClock } from '../composables/useSystemStatus'
 import { useReveal } from '../composables/useReveal'
@@ -696,7 +713,6 @@ const recTip = ref('')
 const warning = ref({})
 const recs = ref({})
 const items = ref([])
-const FRESHMAN_GUIDE_STORAGE_VERSION = 'v1'
 
 // 快捷入口：6 个刚好填满 2 列网格，与侧栏可见页面一一对应（不新增不存在的路由）
 const QUICK_LINKS = [
@@ -975,11 +991,13 @@ async function saveIntent() {
 }
 
 function freshmanGuideStorageKey() {
-  const studentNo = localStorage.getItem('qh_student_no') || 'anonymous'
-  return `qh_freshman_guide_${FRESHMAN_GUIDE_STORAGE_VERSION}_${studentNo}`
+  // 版本常量与键格式统一由引导组件维护：qh_freshman_guide_student_v1_学号
+  return guideStorageKey('student')
 }
 
 function maybeOpenFreshmanGuide() {
+  // ?tour=1 由顶栏那一份全局实例负责演出，这里不再重复弹一次
+  if (new URLSearchParams(window.location.search).get('tour') === '1') return
   const grade = String(guide.value?.grade || '')
   if (!grade.includes('大一')) return
   if (localStorage.getItem(freshmanGuideStorageKey()) === 'done') return
@@ -2758,13 +2776,130 @@ onBeforeUnmount(() => {
   }
 }
 
+/* ===== 学生名片：右栏「本人信息」由表格改为名片式排版 ===== */
+.id-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  margin-bottom: 14px;
+}
+
+.id-avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--tech-gradient);
+  box-shadow: var(--tech-glow, none);
+  color: #fff;
+  font-family: var(--cf-font-mono, ui-monospace, monospace);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+
+.id-card-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+
+.id-card-name {
+  overflow: hidden;
+  color: var(--qh-text, #16181d);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.id-card-sub {
+  overflow: hidden;
+  color: #6b7280;
+  font-family: var(--cf-font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-id-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--qh-border, #e4e7ee);
+  border-radius: 10px;
+  background: var(--qh-border, #e4e7ee);
+}
+
+.pid-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  background: #fff;
+}
+
+.pid-label {
+  color: #6b7280;
+  font-family: var(--cf-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  letter-spacing: .02em;
+}
+
+.pid-value {
+  min-width: 0;
+  color: var(--qh-text, #16181d);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.pid-level :deep(.el-tag) { height: 20px; padding: 0 8px; font-size: 11px; }
+.pid-value.risk-score { font-variant-numeric: tabular-nums; }
+
+/* 预警归因：浅红底徽条 + 左侧红竖条，语义色仍是 --qh-red */
+.reason-line { flex-direction: column; gap: 6px; }
+
+.reason-chip {
+  display: block;
+  padding: 8px 10px 8px 12px;
+  border-left: 4px solid var(--qh-red);
+  border-radius: 0 8px 8px 0;
+  background: rgba(216, 59, 50, 0.08);
+  color: var(--qh-red);
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+
+/* 岗位卡：渐变匹配分 + 与 motion.css 同款缓动的轻抬升 */
+.profile-job-score b.qh-tech-gradient-text {
+  color: transparent;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.profile-job-gap { margin-top: 3px; }
+
+.profile-job {
+  transition:
+    transform 180ms var(--qh-ease, ease),
+    border-color 180ms var(--qh-ease, ease),
+    box-shadow 180ms var(--qh-ease, ease);
+}
+
 /* 触屏设备关闭 hover 位移，避免点按后卡片卡在浮起态 */
 @media (pointer: coarse) {
   .quick-item:hover,
   .pick-card:hover,
   .guide-cta-btn:hover,
   .twin-fact:hover,
-  .rec-cell:hover {
+  .rec-cell:hover,
+  .profile-job:hover {
     transform: none;
   }
 }

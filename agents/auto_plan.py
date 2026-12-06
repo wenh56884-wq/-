@@ -47,6 +47,11 @@ def class_overview(class_name: str = "", term: str = "") -> str:
 
 
 @tool
+def class_risk_rank(class_name: str = "", term: str = "") -> str:
+    """按风险分排序给出班级「最需要优先干预」的学生名单：每人带风险分、预警等级与触发原因。数据不足的学生不参与排名。"""
+
+
+@tool
 def warning_list(class_name: str = "", term: str = "", level: str = "") -> str:
     """查询某个班级的学业预警名单：谁有风险、风险分、等级、归因。
     level 可填 red/orange/yellow/none/unknown 之一做筛选。"""
@@ -219,8 +224,24 @@ def exam_positions(keyword: str = "", dept: str = "", education: str = "",
 
 
 @tool
+def my_interview_attribution(session_id: int = 0) -> str:
+    """分析**本人**最近一场模拟面试的失分原因：哪个考点漏了、对应哪门课、该课分数与同专业分位、下一步补什么。只能查自己。"""
+
+
+@tool
 def my_interviews(limit: int = 8) -> str:
     """查询**本人**的模拟面试场次：状态、总分、轮次。只能查自己。"""
+
+
+@tool
+def my_passport() -> str:
+    """查询**本人**的能力护照：多场模拟面试的四维趋势、进步幅度与下一项优先改进方向。只能查自己。"""
+
+
+@tool
+def my_readiness(job_id: str = "") -> str:
+    """评估**本人**离某个岗位还差什么：岗位技能要求对照课程成绩与简历证据，
+    列出已具备、缺口与被埋没的资产。job_id 可留空，留空时用最近一场面试的岗位。只能查自己。"""
 
 
 @tool
@@ -263,7 +284,7 @@ def class_roster(class_name: str = "") -> str:
 # student_grades / student_forecast，免得模型顺着「帮我看看张三」去查别人
 # （越权会在工具层被拦，但根本不该给它选项）。
 # 知识图谱是全校公共数据（专业-课程-岗位-技能），两端都给。
-_TEACHER_TOOLS = (class_list, class_overview, warning_list, warning_thresholds,
+_TEACHER_TOOLS = (class_list, class_overview, class_risk_rank, warning_list, warning_thresholds,
                   student_profile, student_grades, student_forecast, class_grades_rank,
                   career_gap, teacher_career_search, class_campus_insight,
                   student_campus_insight, class_roster,
@@ -275,6 +296,8 @@ _STUDENT_TOOLS = (my_warning, my_recommendations, my_grades, my_forecast,
                   my_notices, mark_notices_read, save_career_intent, my_career_guide,
                   competition_guide, cert_guide,
                   search_jobs, job_facets, my_interviews, my_assessment,
+                  my_readiness, my_passport,
+                  my_interview_attribution,
                   kg_major_skills, kg_skill_jobs, kg_path,
                   exam_notices, exam_positions, question_bank_lookup,
                   kb_search, web_search, run_workflow)

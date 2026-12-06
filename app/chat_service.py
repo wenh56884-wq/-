@@ -185,7 +185,8 @@ def persist_turn(ctx: ToolContext, session_id: int, query: str, result: Mapping[
 
 
 def handle(ctx: ToolContext, query: str, term: str | None,
-           session_id: int | None, client_history: Any = None) -> dict[str, Any]:
+           session_id: int | None, client_history: Any = None,
+           deep_thinking: bool = False) -> dict[str, Any]:
     """一次完整对话：定会话 → 取上下文 → 跑图 → 落库。"""
     import time
 
@@ -201,7 +202,8 @@ def handle(ctx: ToolContext, query: str, term: str | None,
     started = time.time()
     prev_tool = last_tool(ctx, sid)
     result = graph.run_chat(ctx, query, term=term, history=turns,
-                            last_tool=prev_tool, session_id=sid)
+                            last_tool=prev_tool, session_id=sid,
+                            deep_thinking=deep_thinking)
     result["session_id"] = sid
     persist_turn(ctx, sid, query, result, int((time.time() - started) * 1000))
     return result
@@ -215,7 +217,8 @@ def _client_turns(client_history: Any) -> list[dict[str, str]]:
 
 def handle_stream(ctx: ToolContext, query: str, term: str | None,
                   session_id: int | None,
-                  client_history: Any = None) -> Iterator[dict[str, Any]]:
+                  client_history: Any = None,
+                  deep_thinking: bool = False) -> Iterator[dict[str, Any]]:
     """流式对话：事件原样转发，拿到最终答案后落库，再补上 session_id 发 done。
 
     存储不可用不阻塞回答：定会话/取历史失败时退回前端历史，本轮不留痕；
@@ -247,7 +250,8 @@ def handle_stream(ctx: ToolContext, query: str, term: str | None,
 
     started = time.time()
     for event in graph.run_chat_stream(ctx, query, term=term, history=turns,
-                                       last_tool=prev_tool, session_id=sid):
+                                       last_tool=prev_tool, session_id=sid,
+                                       deep_thinking=deep_thinking):
         if event.get("type") == "done" and sid is not None:
             result = {
                 "answer": event.get("answer"),

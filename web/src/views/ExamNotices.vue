@@ -9,7 +9,7 @@
       class="freshness bento-span-4"
       show-icon
     >
-      数据每周从官方渠道自动更新，上次同步：{{ lastSuccess }}
+      数据每天从官方渠道自动更新，上次同步：{{ lastSuccess }}
       <span class="freshness-note">（公告原文链接可逐条核对）</span>
     </el-alert>
 

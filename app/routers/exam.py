@@ -1,5 +1,5 @@
 # app/routers/exam.py
-# 职责：招考公告查询 API（考公 / 考编 / 考研），数据由 scripts/sync_recruit.py 周更入库。
+# 职责：招考公告查询 API（考公 / 考编 / 考研），数据由 scripts/sync_recruit.py 每日入库。
 #
 # 设计：
 # - 纯只读接口，不改任何状态；数据全部来自官方公告原文，带链接可核对。

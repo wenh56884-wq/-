@@ -76,7 +76,8 @@ def stream_chat(body: ChatIn, ctx: ToolContext = Depends(get_current_ctx)) -> St
             from app import chat_service
 
             for event in chat_service.handle_stream(ctx, body.query, body.term,
-                                                    body.session_id, body.history):
+                                                    body.session_id, body.history,
+                                                    deep_thinking=body.deep_thinking):
                 if event.get("type") == "done":
                     audit_event(
                         tenant_id=ctx.tenant_id, actor_type=ctx.actor_type,

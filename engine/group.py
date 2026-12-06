@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Mapping, Sequence
 
 from engine.interview import _norm
@@ -329,7 +330,7 @@ def opening(topic: Mapping[str, Any]) -> dict[str, Any]:
     host = (
         f"欢迎参加无领导小组讨论。本场 4 人：你，以及林一（破冰者）、赵敏（数据派）、王锐（搅局者）；"
         f"议题是「{t['title'] or '现场议题'}」，讨论时间 {minutes} 分钟。"
-        "规则：每人每次发言 80~140 字，可以点名回应或追问，但不要打断别人；"
+        "规则：每人每次发言 40~70 字，可以点名回应或追问，但不要打断别人；"
         "结束前必须形成一条一致结论，并说清取舍依据。现在开始，谁先来？"
     )
     ice_text = (
@@ -338,7 +339,7 @@ def opening(topic: Mapping[str, Any]) -> dict[str, Any]:
         f"另外提醒时间，我们只有 {minutes} 分钟，最后两分钟必须收敛到一条结论上。"
     )
     rules = [f"讨论时间 {minutes} 分钟", "本场 4 人（学生 + 3 位 AI 候选人）",
-             "每次发言 80~140 字，可点名回应不可打断", "结束前形成一条一致结论并说明依据"]
+             "每次发言 40~70 字，可点名回应不可打断", "结束前形成一条一致结论并说明依据"]
     return {"host": host, "rules": rules,
             "first_turn": {"idx": 1, "speaker": "ice", "name": _NAMES["ice"],
                            "text": ice_text, "at": 0}}
@@ -408,7 +409,7 @@ def _system_prompt(state: Mapping[str, Any], cand: Mapping[str, str], goal: str)
 【硬性要求（违反即视为失败）】
 1. 必须点名回应至少一位在场者（用对方名字，学生称「同学」），例如「赵敏说的成本口径我补一点」；
 2. 禁止重复别人已经说过的观点，也不要重复已被说过的关键词，必须新增信息（数字、反例、取舍标准、收敛建议）；
-3. 80~140 字，中文口语，像真人在会上抢话，不要开场客套、不要自报姓名；
+3. 40~70 字，中文口语，像真人在会上抢话，不要开场客套、不要自报姓名；
 4. 不许输出 markdown、列表、编号、加粗、括号注释；
 5. 只输出这段发言本身。"""
 
@@ -423,7 +424,7 @@ def _user_prompt(state: Mapping[str, Any], cand: Mapping[str, str], goal: str) -
              "\n".join(lines) if lines else "（暂无，你是本场第一个接话的人）",
              f"【学生最新发言】{latest_student or '（学生还没开口）'}",
              f"【本轮要求】{goal}",
-             f"请以{cand['name']}的身份，直接输出下一句发言（80~140 字），不要加名字前缀。"]
+             f"请以{cand['name']}的身份，直接输出下一句发言（40~70 字），不要加名字前缀。"]
     return "\n".join(parts)
 
 
@@ -516,6 +517,46 @@ def ai_turn(state: Mapping[str, Any], candidate_id: str,
 
     st, turn = _append_turn(st, candidate_id, text)
     return {"state": st, "turn": turn, "source": source, "error": error}
+
+
+def ai_turns_parallel(state: Mapping[str, Any], candidate_ids: Sequence[str],
+                      speak: Callable[[str, str], str] | None = None) -> dict[str, Any]:
+    """多位候选人基于同一份发言记录「同时接话」：各自独立生成，互不可见本次发言。
+
+    真实群面里多人几乎同时接话很常见；串行生成时用户每发一次言要等
+    N 次模型往返（10~30 秒），并行后总等待 ≈ 最慢的一次。
+    每位照常走 ai_turn 的降级链（异常/空回复回落模板），失败不连累其他人。
+    返回 {"state", "turns", "sources"}：turns 按 candidate_ids 顺序，只含
+    生成成功的；state 为合并全部发言后的新状态（入参 state 永不被修改）。
+    """
+    st = _as_state(state)
+    ids = [str(x) for x in candidate_ids][:len(CANDIDATES)]
+    if not ids:
+        return {"state": st, "turns": [], "sources": []}
+
+    def one(cid: str) -> tuple[str, Mapping[str, Any] | None, str]:
+        try:
+            r = ai_turn(st, cid, speak)
+            return cid, r.get("turn"), str(r.get("source") or "fallback")
+        except Exception:
+            return cid, None, "error"
+
+    if len(ids) == 1:
+        outs = [one(ids[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(ids))) as pool:
+            outs = list(pool.map(one, ids))
+
+    turns: list[dict[str, Any]] = []
+    sources: list[str] = []
+    for cid, turn, source in outs:
+        text = str((turn or {}).get("text") or "").strip()
+        if not turn or not text:
+            continue
+        st, merged = _append_turn(st, cid, text)
+        turns.append(merged)
+        sources.append(source)
+    return {"state": st, "turns": turns, "sources": sources}
 
 
 def student_turn(state: Mapping[str, Any], text: str) -> dict[str, Any]:

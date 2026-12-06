@@ -9,7 +9,7 @@
       class="freshness bento-span-4"
       show-icon
     >
-      岗位每周从公开招聘渠道自动更新，上次同步：{{ lastSuccess }}
+      岗位每天从公开招聘渠道自动更新，上次同步：{{ lastSuccess }}
       <span class="freshness-note">（薪资/学历均取原文，未标注的显示「未标注」，不做推测）</span>
     </el-alert>
 
@@ -67,7 +67,10 @@
         </span>
         <span class="stat-label">岗位总数</span>
       </div>
-      <div class="bento-stat">{{ stats.total ?? '—' }}</div>
+      <div class="bento-stat stat-value">
+        <span class="stat-number">{{ stats.total ?? '—' }}</span>
+        <span class="stat-unit">条</span>
+      </div>
     </article>
 
     <article class="bento-card stat-card">
@@ -77,7 +80,10 @@
         </span>
         <span class="stat-label">在招</span>
       </div>
-      <div class="bento-stat">{{ stats.open ?? '—' }}</div>
+      <div class="bento-stat stat-value">
+        <span class="stat-number">{{ stats.open ?? '—' }}</span>
+        <span class="stat-unit">条</span>
+      </div>
     </article>
 
     <article class="bento-card stat-card">
@@ -87,7 +93,10 @@
         </span>
         <span class="stat-label">招聘单位</span>
       </div>
-      <div class="bento-stat">{{ stats.companies ?? '—' }}</div>
+      <div class="bento-stat stat-value">
+        <span class="stat-number">{{ stats.companies ?? '—' }}</span>
+        <span class="stat-unit">家</span>
+      </div>
     </article>
 
     <article class="bento-card stat-card">
@@ -97,7 +106,10 @@
         </span>
         <span class="stat-label">覆盖行业</span>
       </div>
-      <div class="bento-stat">{{ stats.industries ?? '—' }}</div>
+      <div class="bento-stat stat-value">
+        <span class="stat-number">{{ stats.industries ?? '—' }}</span>
+        <span class="stat-unit">项</span>
+      </div>
     </article>
 
     <section class="bento-card bento-span-4 industry-card">
@@ -119,7 +131,8 @@
             : industry === t.industry ? `取消${t.industry}筛选` : `查看${t.industry}岗位`"
           @click="toggleIndustry(t.industry)"
         >
-          <span>{{ t.industry || '未标注' }}</span>
+          <i class="chip-dot" aria-hidden="true"></i>
+          <span class="chip-name">{{ t.industry || '未标注' }}</span>
           <b>{{ t.total }}</b>
         </button>
         <span v-if="!(stats.top_industries || []).length" class="empty-note">暂无行业数据</span>
@@ -153,7 +166,7 @@
               <span v-if="it.headcount">招 {{ it.headcount }} 人</span>
             </div>
             <div v-if="it.skill_tags?.length" class="job-skills">
-              <el-tag v-for="s in it.skill_tags" :key="s" size="small" type="info" effect="plain">
+              <el-tag v-for="s in it.skill_tags" :key="s" size="small" type="info" effect="plain" class="job-skill-tag">
                 {{ s }}
               </el-tag>
             </div>
@@ -416,11 +429,15 @@ onMounted(() => {
 }
 
 .stat-card:hover {
-  transform: translateY(-2px);
-  border-color: #baccf0;
-  box-shadow:
-    0 2px 6px rgba(25, 81, 195, 0.1),
-    0 12px 28px rgba(16, 24, 40, 0.07);
+  transform: translateY(-4px);
+  border-color: rgba(25, 81, 195, 0.28);
+  /* 光晕直接用科技层 token 本身（已是三层发光），不再叠第二套投影 */
+  box-shadow: var(--tech-glow);
+}
+
+/* 顶部边光复用 .bento-card 已有的 ::after 扫光伪元素，不新增一层 */
+.stat-card::after {
+  background: var(--tech-edge);
 }
 
 .stat-top {
@@ -484,6 +501,40 @@ onMounted(() => {
   color: var(--bento-mute);
 }
 
+/* 大数字走科技层渐变字；单位降到次级灰，形成字号与灰阶两级层级 */
+.stat-value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stat-number {
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  /* 与 InnovationHub 的 .kpi-value 同一条靛蓝渐变：最浅一档 #3f70d4 在白底约 5.4:1，
+     全程过 WCAG 4.5:1；不用 --tech-gradient（尾端 #00c2ff 仅 2.1:1，大数字可读性不达标） */
+  background: linear-gradient(120deg, #123a8f, #1951c3 55%, #3f70d4);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.stat-unit {
+  flex: 0 0 auto;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--cf-mid);
+}
+
+/* 统计卡图标统一走科技层浅渐变底 + 靛蓝描边 */
+.stat-card .qh-icon {
+  background: var(--tech-gradient-soft);
+  border: 1px solid rgba(25, 81, 195, 0.18);
+  color: var(--qh-primary);
+}
+
 .industry-card {
   padding: 18px 20px;
 }
@@ -512,23 +563,42 @@ onMounted(() => {
   font-size: 13.5px;
   padding: 6px 12px;
   border-radius: 999px;
-  background: #eef0f5;
-  color: var(--bento-sub);
+  max-width: 100%;
+  background: rgba(25, 81, 195, 0.05);
+  color: var(--bento-text);
   cursor: pointer;
   transition: transform 160ms ease, background-color 160ms ease,
     border-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
 }
+/* 6px 渐变圆点：纯装饰，不参与文本流宽度计算 */
+.chip-dot {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tech-gradient);
+}
+
+.chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .top-tag b {
+  flex: 0 0 auto;
+  font-family: var(--cf-font-mono);
   font-size: 12px;
-  font-weight: 700;
-  color: var(--bento-mute);
+  font-weight: 600;
+  color: var(--cf-faint);
   font-variant-numeric: tabular-nums;
 }
 .top-tag:hover {
   transform: translateY(-1px);
-  background: #e7edff;
-  border-color: #b9c9ff;
-  color: #1746a2;
+  background: rgba(25, 81, 195, 0.09);
+  border-color: rgba(25, 81, 195, 0.18);
+  color: var(--qh-primary-deep);
 }
 .top-tag:focus-visible {
   outline: 3px solid rgba(37, 99, 235, 0.24);
@@ -551,8 +621,8 @@ onMounted(() => {
 .top-tag.is-muted:hover {
   transform: none;
   border-color: transparent;
-  background: #eef0f5;
-  color: var(--bento-sub);
+  background: rgba(25, 81, 195, 0.05);
+  color: var(--bento-text);
 }
 
 .empty-note {
@@ -654,18 +724,26 @@ onMounted(() => {
 .job-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
 }
 .job-title {
   flex: 1;
+  min-width: 0;
   font-weight: 600;
   font-size: 15px;
   line-height: 1.5;
 }
+/* 薪资用实色深靛蓝加粗，不用渐变字：浅色渐变端点在白底对比度不足 4.5:1 */
 .job-salary {
-  font-weight: 600;
-  color: var(--el-color-danger);
+  font-weight: 700;
+  color: var(--qh-primary-deep);
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
+}
+.job-salary.missing {
+  color: var(--el-text-color-placeholder);
+  font-weight: 400;
 }
 .missing {
   color: var(--el-text-color-placeholder);
@@ -689,6 +767,15 @@ onMounted(() => {
   gap: 6px;
   flex-wrap: wrap;
   margin-top: 8px;
+}
+/* 技能标签弱化为浅灰 mono，与深靛蓝薪资拉开灰阶层级 */
+.job-skills :deep(.job-skill-tag.el-tag) {
+  background: transparent;
+  border-color: var(--cf-line);
+  color: var(--cf-faint);
+  font-family: var(--cf-font-mono);
+  font-size: 12px;
+  font-weight: 400;
 }
 .job-desc {
   margin-top: 8px;
@@ -801,5 +888,25 @@ onMounted(() => {
 .official-link {
   align-self: flex-start;
   margin-top: 12px;
+}
+
+/* 动效只动 transform/opacity；减少动态效果偏好下降级为静态 */
+@media (prefers-reduced-motion: reduce) {
+  .stat-card,
+  .top-tag,
+  .stat-card .stat-top::after {
+    transition: none;
+  }
+
+  .stat-card:hover,
+  .top-tag:hover,
+  .top-tag.is-muted:hover {
+    transform: none;
+  }
+
+  .stat-card::after {
+    animation: none;
+    content: none;
+  }
 }
 </style>

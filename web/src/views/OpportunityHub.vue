@@ -7,20 +7,23 @@
     <div v-show="tab === 'jobs'"><JobList /></div>
     <div v-show="tab === 'exams'"><ExamNotices /></div>
     <div v-show="tab === 'certs'"><CertHub /></div>
+    <div v-show="tab === 'apply'"><ApplyTracker /></div>
   </div>
 </template>
 
 <script setup>
 import HubBar from '../components/hub/HubBar.vue'
+import ApplyTracker from '../components/applications/ApplyTracker.vue'
 import { useTabQuery } from '../composables/useTabQuery'
 import CertHub from './CertHub.vue'
 import ExamNotices from './ExamNotices.vue'
 import JobList from './JobList.vue'
 
 const tabs = [
-  { key: 'jobs', label: '企业岗位', hint: '企业岗位周更，按你的画像算匹配' },
+  { key: 'jobs', label: '企业岗位', hint: '企业岗位每日更新，按你的画像算匹配' },
   { key: 'exams', label: '招考公告', hint: '考公 / 考编 / 考研，带官方原文链接' },
-  { key: 'certs', label: '考证中心', hint: '谁考什么、差什么、什么时候报名，AI 说明为什么' }
+  { key: 'certs', label: '考证中心', hint: '谁考什么、差什么、什么时候报名，AI 说明为什么' },
+  { key: 'apply', label: '我的投递', hint: '自己录入的投递与录用，记录后才有真实进展' }
 ]
 
 const { tab, go } = useTabQuery(tabs)

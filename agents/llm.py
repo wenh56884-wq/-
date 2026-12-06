@@ -68,7 +68,7 @@ def provider_order(*, privacy: str = "any") -> tuple[str, ...]:
     return tuple(order)
 
 
-def _build_llm(provider: str, temperature: float) -> ChatOpenAI:
+def _build_llm(provider: str, temperature: float, timeout: int = 60) -> ChatOpenAI:
     """按提供方构建 ChatOpenAI；本地提供方无需真实密钥，留空则用占位。"""
     s = get_settings()
     if provider == "spark":
@@ -95,14 +95,14 @@ def _build_llm(provider: str, temperature: float) -> ChatOpenAI:
         model=model,
         api_key=api_key,
         temperature=temperature,
-        timeout=60,
+        timeout=timeout,
         max_retries=1,
     )
 
 
-@lru_cache(maxsize=4)
-def _cached_llm(provider: str, temperature: float) -> ChatOpenAI:
-    return _build_llm(provider, temperature)
+@lru_cache(maxsize=8)
+def _cached_llm(provider: str, temperature: float, timeout: int = 60) -> ChatOpenAI:
+    return _build_llm(provider, temperature, timeout)
 
 
 def get_llm(actor_type: str, *, privacy: str = "any") -> ChatOpenAI:
@@ -151,20 +151,23 @@ def _temperature(actor_type: str) -> float:
 
 
 def _invoke(actor_type: str, system_prompt: str, user_prompt: str, *, tag: str,
-            temperature: float | None = None, privacy: str = "any") -> str:
+            temperature: float | None = None, privacy: str = "any",
+            timeout: int = 60,
+            providers: tuple[str, ...] | None = None) -> str:
     """按提供方顺序尝试一次对话；失败自动换下一家，返回纯文本正文。
 
     privacy="local" 时只尝试本地提供方，数据不出机。
+    providers 可显式指定顺序（如短发言场景让更快的提供方先行）；未传用默认顺序。
     """
     from app.audit import audit_event
 
-    order = provider_order(privacy=privacy)
+    order = tuple(providers) if providers else provider_order(privacy=privacy)
     if not order:
         raise RuntimeError("没有可用的 LLM")
     errors: list[str] = []
     temp = _temperature(actor_type) if temperature is None else temperature
     for provider in order:
-        llm = _cached_llm(provider, temp)
+        llm = _cached_llm(provider, temp, timeout)
         started = time.perf_counter()
         try:
             resp = llm.invoke(_messages(system_prompt, user_prompt))
@@ -185,7 +188,8 @@ def _invoke(actor_type: str, system_prompt: str, user_prompt: str, *, tag: str,
 
 def _invoke_stream(actor_type: str, system_prompt: str, user_prompt: str, *, tag: str,
                    on_token: Callable[[str], None],
-                   temperature: float | None = None, privacy: str = "any") -> str:
+                   temperature: float | None = None, privacy: str = "any",
+                   timeout: int = 60) -> str:
     """流式调用：每收到一块就回调 on_token。
 
     只有「一个字都还没吐」时才允许换提供方；已经输出半截，换家会拼出两段不同回答。
@@ -199,7 +203,7 @@ def _invoke_stream(actor_type: str, system_prompt: str, user_prompt: str, *, tag
     errors: list[str] = []
     temp = _temperature(actor_type) if temperature is None else temperature
     for provider in order:
-        llm = _cached_llm(provider, temp)
+        llm = _cached_llm(provider, temp, timeout)
         started = time.perf_counter()
         parts: list[str] = []
         try:
@@ -234,19 +238,24 @@ def generate_reply(actor_type: str, *, system_prompt: str, user_prompt: str,
                    tag: str = "draft",
                    on_token: Callable[[str], None] | None = None,
                    temperature: float | None = None,
-                   privacy: str = "any") -> str | None:
+                   privacy: str = "any",
+                   timeout: int = 60,
+                   providers: tuple[str, ...] | None = None) -> str | None:
     """生成一段回复；所有提供方都不可用时返回 None（上层回退模板，不报错给用户）。
 
     temperature 缺省按 actor_type 取默认值；career 等模块传显式温度保留各自语义。
     privacy="local" 时只走本地大模型（数据不出机），无本地提供方则返回 None 回退模板。
+    timeout 按调用场景收紧（如群面短发言传 25）：超时换下一家/降级，不让用户干等。
+    providers 显式指定提供方顺序（群面走 deepseek 优先：实测 1.6s vs spark 23s）。
     """
     try:
         if on_token is None:
             return _invoke(actor_type, system_prompt, user_prompt, tag=tag,
-                           temperature=temperature, privacy=privacy)
+                           temperature=temperature, privacy=privacy,
+                           timeout=timeout, providers=providers)
         return _invoke_stream(actor_type, system_prompt, user_prompt, tag=tag,
                               on_token=on_token, temperature=temperature,
-                              privacy=privacy)
+                              privacy=privacy, timeout=timeout)
     except Exception:
         return None
 

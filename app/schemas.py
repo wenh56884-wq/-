@@ -46,6 +46,9 @@ class ChatIn(BaseModel):
     session_id: int | None = Field(default=None, description="续聊会话编号；不传则新开会话")
     history: list[ChatTurn] = Field(default_factory=list, max_length=8,
                                     description="最近几轮对话，用于追问语境（无会话时使用）")
+    deep_thinking: bool = Field(
+        default=False,
+        description="前端「深度思考」开关：为真时强制走 brain 多步规划（拆解→多工具→汇总）")
 
 
 class ChatOut(BaseModel):

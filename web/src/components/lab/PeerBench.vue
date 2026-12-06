@@ -40,7 +40,11 @@
       <template v-else>
         <section class="pb-card">
           <div class="pb-card-head">
-            <h3>总分分位</h3>
+            <h3>
+              总分分位
+              <!-- 样本可信度：只认后端 reliable / sample_size，字段缺失时整块不渲染 -->
+              <span v-if="sampleBadge" class="pb-reliability" :class="sampleBadge.tone">{{ sampleBadge.text }}</span>
+            </h3>
             <span class="pb-card-sub">{{ basisText }}</span>
           </div>
 
@@ -62,6 +66,9 @@
               <span v-for="b in bands" :key="b.key" class="pb-band" :class="'band-' + b.key">{{ b.label }}</span>
             </div>
           </div>
+
+          <!-- 样本不足时后端会附 caveat：12px 灰字紧贴分位读数下方，不缩进成脚注 -->
+          <p v-if="caveatText" class="pb-caveat">{{ caveatText }}</p>
 
           <p v-if="noteText" class="pb-note">口径：{{ noteText }}</p>
         </section>
@@ -136,6 +143,30 @@ const noteText = computed(() => {
   return BASIS_TEXT[data.value?.basis] || ''
 })
 const basisText = computed(() => BASIS_TEXT[data.value?.basis] || '')
+
+// ---- 样本可信度标注：后端新增 sample_size / reliable / caveat ----
+// 只认这三个字段，不拿 sample_n 顶替：sample_n 是同辈基准的样本口径，
+// 与「本卡片可信度」是不是同一个数尚未确认，混用会把两件事说成一件事。
+// 字段全缺失时返回 null，整块标注不渲染；sample_size 为 0 也不显示「样本 0 场」。
+const sampleSize = computed(() => numOf(data.value?.sample_size))
+const reliability = computed(() => {
+  const flag = data.value?.reliable
+  return typeof flag === 'boolean' ? flag : null
+})
+const sampleBadge = computed(() => {
+  const reliable = reliability.value
+  const size = sampleSize.value
+  // 缺失（null / undefined / 非布尔）→ 不渲染
+  if (reliable == null) return null
+  if (reliable === false) return { tone: 'is-warn', text: '样本不足 · 仅供参考' }
+  // 可靠但样本数缺失或非正：只确认「可靠」，不编一个场次数出来
+  if (size == null || size <= 0) return null
+  return { tone: 'is-calm', text: `样本 ${size} 场` }
+})
+const caveatText = computed(() => {
+  const text = data.value?.caveat
+  return typeof text === 'string' && text.trim() ? text.trim() : ''
+})
 
 const totalPct = computed(() => pctOf(total.value?.percentile))
 
@@ -330,6 +361,41 @@ watch(
 }
 
 .pb-card-sub { color: #6b7280; font-size: 11.5px; }
+
+/* 样本可信度徽标：贴着「总分分位」标题，不占一整行 */
+.pb-reliability {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.8;
+  vertical-align: 2px;
+  white-space: nowrap;
+}
+/* 样本不足：琥珀警示；同时有文字，状态不只靠颜色 */
+.pb-reliability.is-warn {
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
+/* 样本可靠：中性灰，不抢读数 */
+.pb-reliability.is-calm {
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(148, 163, 184, 0.1);
+  color: #9ca3af;
+  font-weight: 500;
+}
+
+/* caveat：分位读数正下方的说明，比口径脚注更靠近读数本身 */
+.pb-caveat {
+  margin: 10px 0 0;
+  color: #9ca3af;
+  font-size: 12px;
+  line-height: 1.65;
+}
 
 /* ---------------- 刻度尺 ---------------- */
 .pb-ruler {

@@ -40,7 +40,10 @@ RANK_MARKERS = lambda: tuple(intents.section("rank_markers"))  # noqa: E731
 # 纯班级级统计工具：提问点名到某个具体学生时，这些工具要让位给个人工具。
 # class_grades_rank **不在这里**：它同时提供个人名次，点名到人时该不该让位
 # 要按「有没有名次信号词」单独判断（见 plan_teacher），不能一刀切让位。
-_CLASS_LEVEL_TOOLS = ("career_gap", "teacher_career_search", "class_campus_insight")
+_CLASS_LEVEL_TOOLS = ("career_gap", "teacher_career_search", "class_campus_insight",
+                      # 风险排序是全班口径：点名到具体学生时应让位给个人工具，
+                      # 否则「张三的风险排序」会答成整个班的排名
+                      "class_risk_rank")
 
 
 def extract_level(query: str) -> str | None:

@@ -47,10 +47,17 @@ def _llm_draft_enabled() -> bool:
 
 
 def _is_brain_candidate(query: str,
-                        history: Sequence[Mapping[str, str]] | None) -> bool:
-    """问题是否交给自主大脑：寒暄不接；其余由 AGENT_BRAIN 的模式决定。"""
+                        history: Sequence[Mapping[str, str]] | None,
+                        force: bool = False) -> bool:
+    """问题是否交给自主大脑：寒暄不接；其余由 AGENT_BRAIN 的模式决定。
+
+    force=True（前端「深度思考」开关）时跳过关键词判定，只要不是寒暄就走多步规划。
+    寒暄仍短路——对「你好」跑一遍规划只浪费一次调用，没有信息增量。
+    """
     if _is_chitchat(query):
         return False
+    if force:
+        return True
     from agents import brain       # 延迟导入：brain 会反过来调用本模块的工具分发
 
     return brain.should_run(query, history)
@@ -82,7 +89,8 @@ _FOLLOWUP_BY_TOOL: dict[str, tuple[str, ...]] = {
     "warning_list": ("这些学生里谁的风险最集中", "看下某个学生的画像（直接说姓名或学号）",
                      "这个班的预警阈值是怎么定的"),
     "student_profile": ("这个学生和目标岗位的差距在哪", "这个班整体情况怎么样"),
-    "career_gap": ("班级侧哪个维度最容易补上来", "这个班这学期的就业意向分布"),
+    # 追问文案本身就是给用户看的：不用「就业意向」这种会被读成就业结果的措辞
+    "career_gap": ("班级侧哪个维度最容易补上来", "这个班这学期学生自填的职业意向分布"),
     "warning_thresholds": ("这个班的预警名单有哪些人", "阈值调整要走哪个功能页面"),
     "my_warning": ("我的岗位推荐有哪些", "知识库里有没有帮扶相关的制度"),
     "my_recommendations": ("我最近有没有学业预警", "这些岗位要求的证书知识库里有吗"),
@@ -579,8 +587,24 @@ def _dispatch(ctx: ToolContext, name: str, args: Mapping[str, Any]) -> dict[str,
                                   exam_type=str(a.get("exam_type") or ""),
                                   only_open=bool(a.get("only_open")),
                                   limit=int(a.get("limit") or 6))
+    # 面试失分归因：session_id 缺省时工具层自己取最近一场已完成（不在这里猜场次）。
+    # 脏参数（非数字）按缺省处理，交给工具层走「最近一场」——不因入参错误让整轮对话 500。
+    if name == "my_interview_attribution":
+        raw_sid = a.get("session_id")
+        try:
+            sid = int(raw_sid) if raw_sid not in (None, "", 0) else None
+        except (TypeError, ValueError):
+            sid = None
+        return tools.my_interview_attribution(ctx, session_id=sid)
     if name == "my_interviews":
         return tools.my_interviews(ctx, limit=int(a.get("limit") or 8))
+    # 岗位就绪度 / 能力护照：只读本人数据，数值来自 engine.readiness / engine.passport。
+    # job_id 脏参数（空串/非数字）按「未指定」处理，交给工具层取最近一场面试的岗位。
+    if name == "my_readiness":
+        jid = str(a.get("job_id") or "").strip() or None
+        return tools.my_readiness(ctx, job_id=jid)
+    if name == "my_passport":
+        return tools.my_passport(ctx)
     if name == "my_assessment":
         return tools.my_assessment(ctx)
     if name == "question_bank_lookup":
@@ -595,6 +619,11 @@ def _dispatch(ctx: ToolContext, name: str, args: Mapping[str, Any]) -> dict[str,
         return tools.web_search(ctx, a.get("query") or "", top_k=5)
     if name == "run_workflow":
         return tools.run_workflow(ctx, a.get("name") or "")
+    # 班级风险排序：与 class_overview 同一份 engine.warning.compute_class，但保留
+    # 触发原因并排除数据不足的学生（灰档不参与排名）
+    if name == "class_risk_rank":
+        return tools.class_risk_rank(ctx, a.get("class_name", ""), a.get("term"),
+                                     int(a.get("limit") or 5))
     return tools.class_overview(ctx, a.get("class_name", ""), a.get("term", ""))
 
 
@@ -711,14 +740,19 @@ def _template_draft(result: Mapping[str, Any], feedback: str = "") -> str:
         dist = dict(result.get("warning_distribution") or {})
         if dist:
             parts.append("预警分布：" + "、".join(f"{k} {v} 人" for k, v in dist.items()) + "。")
-        # 教师端补充：职业意向与就业去向分布（口径与 class_overview 工具一致）
+        # 教师端补充：职业意向与岗位浏览关注度（口径与 class_overview 工具一致）。
+        # 措辞必须写明「自填 / 浏览行为」：这两项都不是就业统计，
+        # 写成「就业意向 / 就业方向」会被读成就业结果或去向落实。
         ci = dict((result.get("career_intent") or {}).get("distribution") or {})
         if ci:
-            parts.append("职业意向分布：" + "、".join(f"{k} {v} 人" for k, v in ci.items()) + "。")
+            parts.append("学生自填职业意向分布（自填志愿，不是就业结果）："
+                         + "、".join(f"{k} {v} 人" for k, v in ci.items()) + "。")
         ei = (result.get("employment_intent") or {}).get("top_directions") or []
         if ei:
-            parts.append("就业意向前几的方向：" + "、".join(
+            parts.append("本班岗位浏览关注的方向前几位（浏览行为，不等于投递或录用）：" + "、".join(
                 f"{row.get('direction')}（浏览 {row.get('views')} 次）" for row in ei[:3]) + "。")
+        if ci or ei:
+            parts.append("口径说明：以上均为意向与关注度，不是就业率或去向落实数据。")
     if "thresholds" in result:
         parts.append(f"班级 {result.get('class_name')} 的预警阈值配置如下（空值表示沿用上一级默认）。")
         for row in result.get("thresholds") or []:
@@ -1025,7 +1059,15 @@ _DRAFT_SYSTEM = (
     "4. 不要臆造名单里没有的人名、班级名或岗位名。\n"
     "5. 给建议时同样禁止出现任何数字（如「前 5 名」「重点盯 3 个人」），"
     "改用「名单里风险最高的几位」这类不带数字的说法。\n"
-    "6. 正文控制在 200 字以内，句子短，别写公文腔。"
+    "6. 正文控制在 200 字以内，句子短，别写公文腔。\n"
+    "7. **禁止在答案里出现任何英文字段名、变量名或键名**"
+    "（如 total_score、missed_share_weak、source_table、job_skills）。"
+    "给定事实里的英文键名只是给你看的定位用，不是给用户看的文案；"
+    "要表达的意思一律换成中文说法（「失分占比」「知识层面失分」「来源表」）。\n"
+    "8. 涉及「职业意向 / 就业方向 / 去向」时，必须说明这是学生自填志愿或岗位浏览行为，"
+    "不得表述为「就业率」「就业去向落实」「就业结果」，也不得据此推算任何比例。"
+    "岗位浏览的方向占比只是「该方向浏览数占全部浏览数的比例」，"
+    "它是关注度而不是就业率；要么用「关注度」这个词并带上浏览占比的限定，要么干脆不引这个比例。"
 )
 
 _CHAT_SYSTEM = (
@@ -1625,11 +1667,13 @@ def run_chat(
     history: Sequence[Mapping[str, str]] | None = None,
     last_tool: str | None = None,
     session_id: int | None = None,
+    deep_thinking: bool = False,
 ) -> dict[str, Any]:
     """跑一次对话：返回 answer / trace_id / degraded / verdict / attempts。
 
     draft_fn 可注入用于演示「幻觉被拦截」；tool_result 非空时跳过真实工具调用（离线测试用）；
     history 是前端回传的最近几轮对话，只作为 LLM 上下文，不参与任何鉴权。
+    deep_thinking 来自前端「深度思考」开关：为真时跳过关键词判定，强制走 brain 多步规划。
     """
     trace_id = uuid.uuid4().hex[:12]
     pipeline_started = time.perf_counter()
@@ -1663,7 +1707,8 @@ def run_chat(
             }
 
     # 多意图/任务型问法走自主大脑（规划→多工具→观察→汇总），失败自动回退旧管线
-    if tool_result is None and draft_fn is None and _is_brain_candidate(query, history):
+    if tool_result is None and draft_fn is None and _is_brain_candidate(
+                query, history, force=deep_thinking):
         from agents import brain
         brain_result = brain.run_brain(ctx, query, term=term,
                                        history=state.get("history"),
@@ -1775,6 +1820,7 @@ def run_chat_stream(
     history: Sequence[Mapping[str, str]] | None = None,
     last_tool: str | None = None,
     session_id: int | None = None,
+    deep_thinking: bool = False,
 ) -> Iterator[dict[str, Any]]:
     """流式跑一次对话：逐事件产出 status / replace / delta / done / error。
 
@@ -1796,7 +1842,8 @@ def run_chat_stream(
 
     try:
         # 多意图/任务型问法：先走自主大脑；大脑拿不到计划时继续旧管线
-        if tool_result is None and draft_fn is None and _is_brain_candidate(query, history):
+        if tool_result is None and draft_fn is None and _is_brain_candidate(
+                query, history, force=deep_thinking):
             from agents import brain
             # 大脑在工作线程里跑，进度经队列回到生成器：规划/调用/观察/反思都能实时展示
             event_q: Queue = Queue()
