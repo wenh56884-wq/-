@@ -179,50 +179,57 @@ class _FakeConnection:
         self.closed = True
 
 
-def test_latest_term_filters_by_tenant(monkeypatch):
+def test_latest_term_filters_by_school_tenants(monkeypatch):
+    """最新学期按授权学校租户集合过滤，参数去重升序，一次批量查询。"""
     conn = _FakeConnection([{"term": "2025-2026-1"}])
     monkeypatch.setattr(enterprise, "_conn", lambda: conn)
 
-    assert enterprise._latest_term(9) == "2025-2026-1"
-    assert "`租户编号` = %s" in conn.cursor_object.sql
-    assert conn.cursor_object.params == (9,)
+    assert enterprise._latest_term([7, 3, 7]) == "2025-2026-1"
+    assert "`租户编号` IN (%s, %s)" in conn.cursor_object.sql
+    assert conn.cursor_object.params == (3, 7)
     assert conn.closed
 
 
-def test_student_nos_filters_by_tenant(monkeypatch):
-    conn = _FakeConnection([{"student_no": "S001"}])
-    monkeypatch.setattr(enterprise, "_conn", lambda: conn)
-
-    assert enterprise._student_nos(9, 300) == ["S001"]
-    assert "`租户编号` = %s" in conn.cursor_object.sql
-    assert conn.cursor_object.params == (9, 300)
-    assert conn.closed
+def test_latest_term_without_school_tenants_skips_db(monkeypatch):
+    """空授权池不查库、直接返回空串（查无如实报，不编造学期）。"""
+    monkeypatch.setattr(
+        enterprise, "_conn", lambda: pytest.fail("空集合不应查询数据库"))
+    assert enterprise._latest_term([]) == ""
 
 
 def test_search_candidates_uses_jwt_tenant(monkeypatch):
-    teacher_ctx = ToolContext(actor_type="teacher", tenant_id=7, teacher_id=3)
-    tenant_calls: list[int] = []
+    """授权池与画像读取必须落在 JWT 企业租户 / 授权学校租户上（铁律 2/3）。"""
+    ent_ctx = ToolContext(actor_type="enterprise", tenant_id=7, enterprise_id=3)
+    pool_calls: list[int] = []
+    load_calls: list[tuple[int, str, str]] = []
 
-    def fake_latest_term(tenant_id: int) -> str:
-        tenant_calls.append(tenant_id)
+    def fake_pool(enterprise_tenant_id: int) -> list[dict]:
+        pool_calls.append(enterprise_tenant_id)
+        return [{
+            "grant_id": 1, "candidate_key": "K1", "grant_level": "contact",
+            "school_tenant_id": 7, "student_ref": 101, "student_no": "S001",
+            "full_name": "学生S001", "college": "信息学院",
+            "major": "数据科学与大数据技术", "grade": "大三",
+        }]
+
+    def fake_latest_term(school_tenant_ids) -> str:
         return "2025-2026-1"
 
-    def fake_student_nos(tenant_id: int, limit: int) -> list[str]:
-        tenant_calls.append(tenant_id)
-        return ["S001"]
-
     def fake_load_student(tenant_id: int, student_no: str, term: str) -> dict:
-        tenant_calls.append(tenant_id)
-        profile = _学生(student_no, 3.6, ["Java程序设计"])
-        profile["name"] = f"学生{student_no}"
-        return profile
+        load_calls.append((tenant_id, student_no, term))
+        return {"student_no": student_no, "term": term,
+                "major": "数据科学与大数据技术", "gpa": 3.6,
+                "skills": ["Java程序设计"], "directions": [], "abilities": None}
 
+    monkeypatch.setattr(cs, "authorized_pool", fake_pool)
     monkeypatch.setattr(enterprise, "_latest_term", fake_latest_term)
-    monkeypatch.setattr(enterprise, "_student_nos", fake_student_nos)
     monkeypatch.setattr(recommend, "load_student", fake_load_student)
+    audit_calls: list[tuple] = []
+    monkeypatch.setattr(enterprise, "_audit",
+                        lambda *a, **k: audit_calls.append((a, k)))
 
     app = create_app()
-    app.dependency_overrides[get_current_ctx] = lambda: teacher_ctx
+    app.dependency_overrides[get_current_ctx] = lambda: ent_ctx
     client = TestClient(app)
     response = client.post(
         "/enterprise/candidates/search",
@@ -231,15 +238,55 @@ def test_search_candidates_uses_jwt_tenant(monkeypatch):
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert tenant_calls == [7, 7, 7]
-    assert body["tenant_id"] == 7
+    assert pool_calls == [7]
+    assert load_calls == [(7, "S001", "2025-2026-1")]
+    assert body["job_id"] is None
     assert body["term"] == "2025-2026-1"
-    assert body["candidate_pool"] == 1, body
+    assert body["engine_version"] == cs.CANDIDATE_SEARCH_VERSION
+    assert body["score_engine"] == recommend.RECOMMEND_ENGINE_VERSION
+    assert body["candidate_cnt"] == 1, body
     first = body["items"][0]
+    assert first["candidate_key"] == "K1"
     assert first["display_name"].startswith("学") and first["display_name"].endswith("*"), first
     assert "student_no" not in first and "name" not in first
     assert all(key in first for key in ("命中", "缺口", "建议"))
-    assert tenant_calls == [7, 7, 7]
+    assert body["note"] == "候选人排名已生成"
+    assert audit_calls and audit_calls[-1][0][2] == "enterprise.candidates.search"
+
+
+def test_search_candidates_rejects_forged_identity_fields():
+    """请求体携带 tenant_id / student_no 等身份字段一律 422（铁律 2，契约 §4）。"""
+    ent_ctx = ToolContext(actor_type="enterprise", tenant_id=7, enterprise_id=3)
+    app = create_app()
+    app.dependency_overrides[get_current_ctx] = lambda: ent_ctx
+    client = TestClient(app)
+
+    resp = client.post(
+        "/enterprise/candidates/search",
+        json={"jd_text": "Java 后端开发工程师", "tenant_id": 7},
+    )
+    assert resp.status_code == 422
+    resp = client.post(
+        "/enterprise/candidates/search",
+        json={"jd_text": "Java 后端开发工程师", "student_no": "AI20230001"},
+    )
+    assert resp.status_code == 422
+
+
+def test_search_candidates_requires_job_id_xor_jd_text():
+    """job_id 与 jd_text 必须且只能提供一个（契约 §5.5）。"""
+    ent_ctx = ToolContext(actor_type="enterprise", tenant_id=7, enterprise_id=3)
+    app = create_app()
+    app.dependency_overrides[get_current_ctx] = lambda: ent_ctx
+    client = TestClient(app)
+
+    resp = client.post(
+        "/enterprise/candidates/search",
+        json={"jd_text": "Java 后端开发工程师", "job_id": 1},
+    )
+    assert resp.status_code == 422
+    resp = client.post("/enterprise/candidates/search", json={"top_n": 5})
+    assert resp.status_code == 422
 
 
 def test_student_cannot_search_candidates_without_mysql(monkeypatch):
