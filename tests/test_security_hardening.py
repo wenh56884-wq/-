@@ -133,6 +133,7 @@ def test_public_demo_mode_uses_shared_password_for_allowlisted_account(monkeypat
         "account": "T001",
         "name": "演示教师",
         "student_no": None,
+        "enterprise_id": None,
     }
     assert auth.authenticate("teacher", "T001", "wrong-password") is None
 

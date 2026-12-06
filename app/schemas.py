@@ -13,8 +13,8 @@ from pydantic import BaseModel, Field
 class LoginIn(BaseModel):
     """登录入参：role + 账号 + 口令（tenant_id 可选，用于同账号多租户场景）。"""
 
-    role: str = Field(description="teacher / student")
-    account: str = Field(description="教师传工号 employee_no，学生传学号 student_no")
+    role: str = Field(description="teacher / student / enterprise")
+    account: str = Field(description="教师传工号 employee_no，学生传学号 student_no，企业传企业账号")
     password: str = Field(description="明文口令，仅在内网 HTTPS 传输")
     tenant_id: int | None = Field(default=None, description="可选：限定登录的租户")
 
@@ -28,6 +28,7 @@ class LoginOut(BaseModel):
     tenant_id: int
     actor_id: int
     student_no: str | None = None
+    enterprise_id: int | None = Field(default=None, description="企业角色时非空，仅展示/审计")
     expires_in: int = Field(description="token 有效秒数")
 
 

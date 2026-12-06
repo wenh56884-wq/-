@@ -22,6 +22,7 @@ from app.config import Settings, get_settings
 
 ROLE_TEACHER = "teacher"
 ROLE_STUDENT = "student"
+ROLE_ENTERPRISE = "enterprise"
 ALGORITHM = "HS256"
 _MIN_SECRET_LENGTH = 32
 _SECRET_PLACEHOLDERS = {
@@ -46,6 +47,10 @@ _FORBIDDEN_TEACHER = HTTPException(
 _FORBIDDEN_STUDENT = HTTPException(
     status_code=status.HTTP_403_FORBIDDEN,
     detail="教师账号无权访问学生端接口，学生端只服务于本人",
+)
+_FORBIDDEN_ENTERPRISE = HTTPException(
+    status_code=status.HTTP_403_FORBIDDEN,
+    detail="仅企业账号可访问企业端接口",
 )
 
 
@@ -152,6 +157,12 @@ def authenticate(role: str, account: str, password: str,
         sql = ("SELECT s.`编号` AS id, s.`租户编号` AS tenant_id, s.`姓名` AS name, "
                "       s.`学号` AS employee_no, s.`口令摘要` AS password_hash "
                "FROM `学生` s WHERE s.`学号` = %s")
+    elif role == ROLE_ENTERPRISE:
+        # 企业账号只认 active 状态；disabled 一律按「账号或口令错误」拒绝，不外泄状态
+        sql = ("SELECT e.`编号` AS id, e.`租户编号` AS tenant_id, e.`企业名称` AS name, "
+               "       e.`账号` AS employee_no, e.`口令摘要` AS password_hash, "
+               "       e.`状态` AS status "
+               "FROM `企业` e WHERE e.`账号` = %s")
     else:
         return None
     params: list[Any] = [account]
@@ -180,6 +191,8 @@ def authenticate(role: str, account: str, password: str,
     row = rows[0]
     if tenant_id and int(row["tenant_id"]) != int(tenant_id):
         return None
+    if role == ROLE_ENTERPRISE and str(row.get("status") or "") != "active":
+        return None
     if not public_demo_login and not verify_password(
         password, str(row["password_hash"] or ""), str(row["employee_no"])
     ):
@@ -191,6 +204,7 @@ def authenticate(role: str, account: str, password: str,
         "account": str(row["employee_no"]),
         "name": str(row["name"] or ""),
         "student_no": str(row["employee_no"]) if role == ROLE_STUDENT else None,
+        "enterprise_id": int(row["id"]) if role == ROLE_ENTERPRISE else None,
     }
 
 
@@ -208,6 +222,7 @@ def create_access_token(identity: Mapping[str, Any],
         "tenant_id": int(identity.get("tenant_id") or 0),
         "student_id": identity.get("actor_id") if identity.get("role") == ROLE_STUDENT else None,
         "teacher_id": identity.get("actor_id") if identity.get("role") == ROLE_TEACHER else None,
+        "enterprise_id": identity.get("actor_id") if identity.get("role") == ROLE_ENTERPRISE else None,
         "student_no": identity.get("student_no"),
         "jti": uuid.uuid4().hex,
         "exp": expire,
@@ -229,6 +244,7 @@ def ctx_from_token(payload: Mapping[str, Any]) -> ToolContext:
         tenant_id=int(payload.get("tenant_id") or 0),
         student_id=int(payload["student_id"]) if payload.get("student_id") else None,
         teacher_id=int(payload["teacher_id"]) if payload.get("teacher_id") else None,
+        enterprise_id=int(payload["enterprise_id"]) if payload.get("enterprise_id") else None,
     )
 
 
@@ -251,7 +267,7 @@ def get_current_ctx(
     except JWTError:
         raise _UNAUTHORIZED
     ctx = ctx_from_token(payload)
-    if ctx.actor_type not in (ROLE_TEACHER, ROLE_STUDENT) or not ctx.tenant_id:
+    if ctx.actor_type not in (ROLE_TEACHER, ROLE_STUDENT, ROLE_ENTERPRISE) or not ctx.tenant_id:
         raise _UNAUTHORIZED
     return ctx
 
@@ -259,6 +275,16 @@ def get_current_ctx(
 def require_teacher(ctx: ToolContext = Depends(get_current_ctx)) -> ToolContext:
     if ctx.actor_type != ROLE_TEACHER:
         raise _FORBIDDEN_TEACHER
+    return ctx
+
+
+def require_enterprise(ctx: ToolContext = Depends(get_current_ctx)) -> ToolContext:
+    """企业端接口专用：角色必须是 enterprise 且 token 内有非空 enterprise_id（契约 §2）。"""
+    if ctx.actor_type != ROLE_ENTERPRISE:
+        raise _FORBIDDEN_ENTERPRISE
+    if not ctx.enterprise_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="token 内缺少 enterprise_id，无法确定企业身份")
     return ctx
 
 

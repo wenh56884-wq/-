@@ -20,6 +20,7 @@ from starlette.exceptions import HTTPException as StarsHTTPException
 from agents.tools import ToolContext
 from app.audit import audit_event
 from app.auth import (
+    ROLE_ENTERPRISE,
     ROLE_STUDENT,
     ROLE_TEACHER,
     authenticate,
@@ -295,11 +296,11 @@ def create_app() -> FastAPI:
 
     @app.post("/auth/login", response_model=LoginOut, tags=["系统"])
     def login(body: LoginIn) -> LoginOut:
-        """登录：teacher 用工号、student 用学号；失败统一 401『账号或口令错误』。"""
+        """登录：teacher 用工号、student 用学号、enterprise 用企业账号；失败统一 401。"""
         role = str(body.role or "").strip()
-        if role not in (ROLE_TEACHER, ROLE_STUDENT):
+        if role not in (ROLE_TEACHER, ROLE_STUDENT, ROLE_ENTERPRISE):
             raise HTTPException(status_code=422,
-                                detail="role 只能是 teacher 或 student")
+                                detail="role 只能是 teacher、student 或 enterprise")
         identity = authenticate(role, body.account, body.password, body.tenant_id)
         if identity is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
@@ -311,7 +312,8 @@ def create_app() -> FastAPI:
         return LoginOut(
             access_token=token, token_type="bearer", role=role,
             tenant_id=identity["tenant_id"], actor_id=identity["actor_id"],
-            student_no=identity.get("student_no"), expires_in=expires_in,
+            student_no=identity.get("student_no"),
+            enterprise_id=identity.get("enterprise_id"), expires_in=expires_in,
         )
 
     @app.post("/chat", response_model=ChatOut, tags=["系统"])

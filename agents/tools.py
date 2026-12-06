@@ -80,6 +80,7 @@ class ToolContext:
     tenant_id: int
     student_id: int | None = None
     teacher_id: int | None = None
+    enterprise_id: int | None = None
     term: str | None = None
 
 
