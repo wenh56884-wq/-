@@ -15,27 +15,37 @@
         </template>
       </RouteHero>
 
-      <!-- 筛选区 -->
+      <!-- 检索控制台 -->
       <section class="bento-card bento-span-4 qh-reveal" :style="{ '--qh-index': 1 }">
         <el-form label-position="top" @submit.prevent>
-          <el-form-item label="检索方式">
+          <div class="mode-bar">
+            <div>
+              <span class="bento-eyebrow" style="margin: 0">SEARCH MODE</span>
+              <div class="mode-title">选择匹配方式</div>
+            </div>
             <el-radio-group v-model="mode">
-              <el-radio-button value="job">按岗位</el-radio-button>
-              <el-radio-button value="jd">按 JD 文本</el-radio-button>
+              <el-radio-button value="job">按已发布岗位</el-radio-button>
+              <el-radio-button value="jd">按 JD 文本预览</el-radio-button>
             </el-radio-group>
-          </el-form-item>
+          </div>
 
-          <el-form-item v-if="mode === 'job'" label="选择岗位（仅进行中）">
+          <el-form-item v-if="mode === 'job'" label="选择岗位（仅进行中）" :error="jobSelectError">
             <el-select
               v-model="jobId"
               placeholder="选择要找人的岗位"
-              style="width: 320px"
+              style="width: min(380px, 100%)"
               :loading="jobsLoading"
+              @change="jobSelectError = ''"
             >
               <el-option v-for="j in jobs" :key="j.job_id" :value="j.job_id" :label="j.title" />
             </el-select>
+            <p v-if="jobsError" class="jobs-error" role="alert">
+              {{ jobsError }}
+              <button type="button" class="jobs-retry" :disabled="jobsLoading" @click="loadJobs">重试</button>
+            </p>
           </el-form-item>
-          <el-form-item v-else label="JD 文本（4-4000 字，仅预览排名，不能发起联系）">
+
+          <el-form-item v-else label="JD 文本（4–4000 字，仅预览排名，不能发起联系）" :error="jdInputError">
             <el-input
               v-model="jdText"
               type="textarea"
@@ -43,18 +53,19 @@
               maxlength="4000"
               show-word-limit
               placeholder="粘贴一段 JD，例如：熟悉 Java、Golang，参与服务端研发，要求本科。"
+              @input="jdInputError = ''"
             />
           </el-form-item>
 
           <div class="filter-row">
             <el-form-item label="专业（精确过滤）">
-              <el-input v-model="major" placeholder="如：数据科学与大数据技术" style="width: 240px" />
+              <el-input v-model="major" placeholder="如：数据科学与大数据技术" style="width: 230px" />
             </el-form-item>
             <el-form-item label="方向关键词">
-              <el-input v-model="direction" placeholder="如：后端" style="width: 180px" />
+              <el-input v-model="direction" placeholder="如：后端" style="width: 170px" />
             </el-form-item>
             <el-form-item label="技能附加筛选（逗号分隔）">
-              <el-input v-model="skillsInput" placeholder="如：Java, Golang" style="width: 240px" />
+              <el-input v-model="skillsInput" placeholder="如：Java, Golang" style="width: 220px" />
             </el-form-item>
             <el-form-item label="返回人数上限">
               <el-input-number v-model="topN" :min="1" :max="100" />
@@ -66,111 +77,141 @@
         </el-form>
       </section>
 
-      <!-- 错误 / 加载 -->
-      <section v-if="error" class="bento-card bento-span-4 state-panel is-error" role="alert">
-        <h2>{{ error }}</h2>
-        <p>本页不使用示例数字代替真实结果，请稍后重试。</p>
-        <el-button type="primary" :loading="searching" @click="onSearch">重试</el-button>
-      </section>
-      <section v-else-if="searching" class="bento-card bento-span-4 state-panel" role="status">
-        <span class="loading-dot" aria-hidden="true" />
-        正在按确定性引擎为授权候选人排名…
-      </section>
+      <!-- 状态反馈 -->
+      <StatePanel
+        v-if="error"
+        class="bento-span-4"
+        :variant="errorStatus === 403 ? 'forbidden' : errorStatus === 409 ? 'conflict' : 'error'"
+        :code="errorStatus ? `HTTP ${errorStatus}` : ''"
+        :title="error"
+        desc="本页不使用示例数字代替真实结果，请检查入参或权限后重试。"
+        retryable
+        :retrying="searching"
+        @retry="onSearch"
+      />
 
-      <!-- 结果区 -->
+      <StatePanel
+        v-else-if="searching"
+        class="bento-span-4"
+        variant="loading"
+        title="正在按确定性引擎对授权池候选人评分并排名…"
+      />
+
+      <!-- 检索结果 -->
       <template v-else-if="result">
         <section class="bento-card bento-span-4 meta-line qh-reveal" :style="{ '--qh-index': 2 }">
-          <el-tag type="info" size="small">引擎 {{ result.engine_version }}</el-tag>
-          <el-tag type="info" size="small">评分 {{ result.score_engine }}</el-tag>
+          <el-tag type="info" size="small">引擎 {{ result.engine_version || '—' }}</el-tag>
+          <el-tag type="info" size="small">评分 {{ result.score_engine || '—' }}</el-tag>
           <el-tag v-if="result.term" type="info" size="small">学期 {{ result.term }}</el-tag>
-          <span class="meta-note">{{ result.note }}</span>
+          <span class="meta-note">{{ result.note || '—' }}</span>
         </section>
 
         <section
           v-for="(item, idx) in result.items"
           :key="item.candidate_key"
           class="bento-card bento-span-4 candidate-card qh-reveal"
-          :style="{ '--qh-index': idx + 3 }"
+          :style="{ '--qh-index': Math.min(idx + 3, 10) }"
         >
           <div class="candidate-head">
-            <span class="candidate-name">{{ item.display_name }}</span>
-            <span class="candidate-meta">
-              {{ item.college || '—' }} · {{ item.major || '—' }} · {{ item.grade || '—' }}
-            </span>
-            <el-tag v-if="item.cold_start" type="warning" size="small">冷启动</el-tag>
-            <span class="candidate-score">
-              综合分 <strong>{{ fmt1(item.final_score) }}</strong>
-            </span>
+            <div class="candidate-id-block">
+              <span class="candidate-badge">候选</span>
+              <div>
+                <div class="candidate-name-row">
+                  <span class="candidate-name">{{ item.display_name || '—' }}</span>
+                  <el-tag v-if="item.cold_start" type="warning" size="small">冷启动</el-tag>
+                  <el-tag size="small" :type="item.contact_allowed ? 'success' : 'info'" effect="light">
+                    {{ item.contact_allowed ? '已授权联系' : '仅授权查看画像' }}
+                  </el-tag>
+                </div>
+                <div class="candidate-meta">
+                  {{ item.college || '—' }} · {{ item.major || '—' }} · {{ item.grade || '—' }}
+                </div>
+              </div>
+            </div>
+
+            <div class="candidate-score-box">
+              <span class="score-label">综合匹配分</span>
+              <strong class="score-num qh-tech-gradient-text">{{ displayScore(item.final_score) }}</strong>
+            </div>
           </div>
 
-          <div class="dims-row">
-            <span v-for="(v, k) in item.dims" :key="k" class="dim-item">
-              <span class="dim-label">{{ dimLabel(k) }}</span>
-              <span class="dim-value">{{ fmt1(v) }}</span>
-            </span>
-            <span class="dim-item">
-              <span class="dim-label">学业成绩</span>
-              <span class="dim-value">{{ fmt1(item.academic_score) }}</span>
-            </span>
+          <!-- 维度分（后端原值，不做换算） -->
+          <div class="dims-grid">
+            <div v-for="(v, k) in item.dims" :key="k" class="dim-pill">
+              <div class="dim-pill-top">
+                <span class="dim-label">{{ dimLabel(k) }}</span>
+                <span class="dim-value">{{ displayScore(v) }}</span>
+              </div>
+            </div>
+            <div class="dim-pill is-academic">
+              <div class="dim-pill-top">
+                <span class="dim-label">学业成绩</span>
+                <span class="dim-value">{{ displayScore(item.academic_score) }}</span>
+              </div>
+            </div>
           </div>
 
-          <dl class="tri-list">
-            <dt>命中</dt>
-            <dd>
+          <!-- 三段式证据矩阵 -->
+          <div class="tri-grid">
+            <div class="tri-col is-hit">
+              <h4>命中项</h4>
               <ul v-if="item['命中']?.length" class="plain-list">
                 <li v-for="(h, i) in item['命中']" :key="i">{{ h }}</li>
               </ul>
               <span v-else class="empty-inline">暂无命中项</span>
-            </dd>
-            <dt>缺口</dt>
-            <dd>
+            </div>
+            <div class="tri-col is-gap">
+              <h4>缺口项</h4>
               <ul v-if="item['缺口']?.length" class="plain-list">
                 <li v-for="(g, i) in item['缺口']" :key="i">{{ g }}</li>
               </ul>
               <span v-else class="empty-inline">暂无缺口项</span>
-            </dd>
-            <dt>建议</dt>
-            <dd>
+            </div>
+            <div class="tri-col is-advice">
+              <h4>评估建议</h4>
               <ul v-if="item['建议']?.length" class="plain-list">
                 <li v-for="(s, i) in item['建议']" :key="i">{{ s }}</li>
               </ul>
               <span v-else class="empty-inline">暂无建议</span>
-            </dd>
-          </dl>
+            </div>
+          </div>
 
           <div v-if="mode === 'job'" class="candidate-actions">
-            <el-button size="small" type="primary" plain @click="goDetail(item.candidate_key)">
-              查看画像详情
+            <el-button size="small" type="primary" @click="goDetail(item.candidate_key)">
+              查看画像详情与发起联系 ↗
             </el-button>
-            <el-tag size="small" :type="item.contact_allowed ? 'success' : 'info'">
-              {{ item.contact_allowed ? '已授权联系' : '仅授权查看画像' }}
-            </el-tag>
           </div>
         </section>
 
-        <section v-if="!result.items.length" class="bento-card bento-span-4 state-panel" role="status">
-          <h2>{{ result.note }}</h2>
-          <p>查无如实报：引擎不会用示例候选人或历史快照补位。</p>
-        </section>
+        <StatePanel
+          v-if="!result.items.length"
+          class="bento-span-4"
+          variant="empty"
+          :title="result.note || '当前条件下没有匹配候选人'"
+          desc="查无如实报：引擎不会用示例候选人或历史快照补位。"
+        />
       </template>
 
-      <section v-else class="bento-card bento-span-4 state-panel" role="status">
-        <h2>选择岗位或粘贴 JD 后开始找人</h2>
-        <p>候选池只包含学校明确授权的企业候选人，排名由确定性引擎生成。</p>
-      </section>
+      <StatePanel
+        v-else
+        class="bento-span-4"
+        variant="empty"
+        title="选择岗位或粘贴 JD 后开始找人"
+        desc="候选池只包含学校明确授权的企业候选人，排名与维度分由确定性引擎实时生成。"
+      />
     </div>
   </div>
 </template>
 
 <script setup>
-// 职责：企业端按岗找人——job_id / jd_text 双模式检索授权候选人。
-// 分数、维度、三段式（命中/缺口/建议）与 note 全部原样展示引擎返回，前端不计算数值。
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 
 import { listJobs, searchCandidates } from '../api/enterprise'
+import { errorMessage } from '../api/http'
 import RouteHero from '../components/brand/RouteHero.vue'
+import StatePanel from '../components/common/StatePanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -181,7 +222,7 @@ const DIM_LABELS = {
   skill_cover: '技能覆盖',
   interest_fit: '意向契合',
   soft_skills: '软技能',
-  potential: '潜力',
+  potential: '潜力'
 }
 
 const mode = ref('job')
@@ -192,21 +233,27 @@ const direction = ref('')
 const skillsInput = ref('')
 const topN = ref(20)
 
+const jobSelectError = ref('')
+const jdInputError = ref('')
 const jobs = ref([])
 const jobsLoading = ref(false)
+const jobsError = ref('')
 const searching = ref(false)
 const error = ref('')
+const errorStatus = ref(0)
 const result = ref(null)
 
 const heroStats = computed(() => [
-  { label: '候选人', value: result.value === null ? '—' : result.value.candidate_cnt, tone: 'good' },
-  { label: '数据来源', value: '授权池', tone: 'unknown' },
+  { label: '匹配候选人', value: result.value === null ? '—' : displayScore(result.value.candidate_cnt), tone: 'good' },
+  { label: '数据来源', value: '授权池', tone: 'unknown' }
 ])
 
-// 展示层格式化（项目先例：TeacherDashboard/StudentHome 的 toFixed 用法），不做任何数值计算
-function fmt1(value) {
+function displayScore(value) {
+  // 原样展示：不做四舍五入、不换算；仅把「无值」统一显示为 —（0 是有效值，照常显示）
   if (value === null || value === undefined) return '—'
-  return Number(value).toFixed(1)
+  if (typeof value === 'number' && Number.isNaN(value)) return '—'
+  if (typeof value === 'string' && value.trim() === '') return '—'
+  return value
 }
 
 function dimLabel(key) {
@@ -215,11 +262,13 @@ function dimLabel(key) {
 
 async function loadJobs() {
   jobsLoading.value = true
+  jobsError.value = ''
   try {
     const { data } = await listJobs({ status: 'open', page: 1, page_size: 100 })
     jobs.value = data.items || []
-  } catch {
+  } catch (err) {
     jobs.value = []
+    jobsError.value = errorMessage(err, '岗位列表读取失败')
   } finally {
     jobsLoading.value = false
   }
@@ -234,28 +283,39 @@ function buildPayload() {
   }
   if (major.value.trim()) payload.major = major.value.trim()
   if (direction.value.trim()) payload.direction = direction.value.trim()
-  const tags = skillsInput.value.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+  const tags = skillsInput.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
   if (tags.length) payload.skill_tags = tags
   return payload
 }
 
 async function onSearch() {
+  if (searching.value) return
+  jobSelectError.value = ''
+  jdInputError.value = ''
+  error.value = ''
+  errorStatus.value = 0
   if (mode.value === 'job' && !jobId.value) {
+    jobSelectError.value = '请先选择一个进行中的岗位'
     ElMessage.warning('请先选择岗位')
     return
   }
   if (mode.value === 'jd' && jdText.value.trim().length < 4) {
+    jdInputError.value = 'JD 文本至少需要 4 个字符'
     ElMessage.warning('JD 文本至少 4 个字')
     return
   }
+  if (!Number.isInteger(topN.value) || topN.value < 1 || topN.value > 100) {
+    ElMessage.warning('返回人数上限需为 1–100 的整数')
+    return
+  }
   searching.value = true
-  error.value = ''
   try {
     const { data } = await searchCandidates(buildPayload())
     result.value = data
   } catch (err) {
     result.value = null
-    error.value = err?.response?.data?.detail || '候选人检索失败，请稍后重试'
+    errorStatus.value = err?.response?.status || 0
+    error.value = errorMessage(err, '候选人检索失败，请稍后重试')
   } finally {
     searching.value = false
   }
@@ -264,12 +324,11 @@ async function onSearch() {
 function goDetail(candidateKey) {
   router.push({
     path: '/enterprise/candidate',
-    query: { key: candidateKey, job_id: String(jobId.value) },
+    query: { key: candidateKey, job_id: String(jobId.value) }
   })
 }
 
 onMounted(() => {
-  // 支持从工作台/岗位管理带 job_id 直达
   const fromQuery = Number(route.query.job_id)
   if (Number.isFinite(fromQuery) && fromQuery >= 1) {
     jobId.value = fromQuery
@@ -279,11 +338,46 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--qh-border);
+}
+
+.mode-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--qh-text);
+}
+
 .filter-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 24px;
+  gap: 4px 20px;
   align-items: flex-end;
+}
+
+.jobs-error {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  color: var(--qh-red);
+}
+
+.jobs-retry {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--qh-primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
 }
 
 .meta-line {
@@ -291,143 +385,185 @@ onMounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  padding: 14px 20px;
 }
 
 .meta-note {
-  color: var(--qh-text-sub, #5b6472);
+  color: var(--qh-text-sub);
   font-size: 13px;
 }
 
 .candidate-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 
 .candidate-head {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 10px;
+}
+
+.candidate-id-block {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.candidate-badge {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: 10px;
+  background: #eaf0ff;
+  color: var(--qh-primary);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.candidate-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .candidate-name {
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 700;
+  color: var(--qh-text);
 }
 
 .candidate-meta {
-  color: var(--qh-text-mute, #8a93a3);
+  margin-top: 2px;
+  color: var(--qh-text-mute);
   font-size: 13px;
 }
 
-.candidate-score {
-  margin-left: auto;
-  font-size: 13px;
-  color: var(--qh-text-sub, #5b6472);
-}
-
-.candidate-score strong {
-  font-size: 18px;
-  color: #4c6ef5;
-}
-
-.dims-row {
+.candidate-score-box {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: #f8fafd;
+  border: 1px solid var(--qh-border);
 }
 
-.dim-item {
-  display: inline-flex;
+.score-label {
+  font-size: 11px;
+  color: var(--qh-text-mute);
+}
+
+.score-num {
+  font-family: var(--cf-font-mono);
+  font-size: 24px;
+  font-weight: 750;
+  line-height: 1.1;
+}
+
+.dims-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.dim-pill {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #f8fafd;
+  border: 1px solid var(--qh-border);
+}
+
+.dim-pill.is-academic {
+  background: #f0f5ff;
+  border-color: #c5d6fb;
+}
+
+.dim-pill-top {
+  display: flex;
   align-items: baseline;
+  justify-content: space-between;
   gap: 6px;
 }
 
 .dim-label {
-  color: var(--qh-text-mute, #8a93a3);
   font-size: 12px;
+  color: var(--qh-text-sub);
 }
 
 .dim-value {
+  font-family: var(--cf-font-mono);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
+  color: var(--qh-text);
 }
 
-.tri-list {
+
+.tri-grid {
   display: grid;
-  grid-template-columns: 56px 1fr;
-  gap: 8px 16px;
-  margin: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
 }
 
-.tri-list dt {
-  color: var(--qh-text-mute, #8a93a3);
-  font-size: 13px;
+.tri-col {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f8fafd;
+  border: 1px solid var(--qh-border);
 }
 
-.tri-list dd {
-  margin: 0;
+.tri-col.is-hit {
+  background: #f2fbf9;
+  border-color: #cdebe6;
 }
+
+.tri-col.is-gap {
+  background: #fffcf3;
+  border-color: #fae3af;
+}
+
+.tri-col h4 {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--qh-text);
+}
+
+.tri-col.is-hit h4 { color: #0f766e; }
+.tri-col.is-gap h4 { color: #b45309; }
+.tri-col.is-advice h4 { color: var(--qh-primary); }
 
 .plain-list {
   margin: 0;
-  padding-left: 18px;
+  padding-left: 16px;
   font-size: 13px;
-  line-height: 1.7;
+  line-height: 1.65;
+  color: var(--qh-text-sub);
 }
 
 .empty-inline {
-  font-size: 13px;
-  color: var(--qh-text-mute, #8a93a3);
+  font-size: 12.5px;
+  color: var(--qh-text-mute);
 }
 
 .candidate-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
 }
 
-.state-panel {
-  min-height: 220px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 10px;
-  padding: 28px;
-  color: var(--qh-text-sub, #5b6472);
-}
-
-.state-panel.is-error {
-  border-color: rgba(216, 59, 50, 0.4);
-}
-
-.state-panel h2 {
-  margin: 0;
-  font-size: 17px;
-  color: var(--qh-text-main, #2b313b);
-}
-
-.state-panel.is-error h2 {
-  color: #d83b32;
-}
-
-.state-panel p {
-  margin: 0;
-  font-size: 13px;
-}
-
-.loading-dot {
-  width: 10px;
-  height: 10px;
-  border: 2px solid #4c6ef5;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: ent-spin 800ms linear infinite;
-}
-
-@keyframes ent-spin {
-  to { transform: rotate(360deg); }
+@media (max-width: 900px) {
+  .tri-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

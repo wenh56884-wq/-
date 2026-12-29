@@ -50,11 +50,11 @@ const emit = defineEmits(['select'])
 
 // 与教师端预警分布同色系：等级由引擎给出，这里只负责把等级映射成颜色
 const LEVELS = [
-  { key: 'red', label: '红色预警', color: '#e5484d' },
-  { key: 'orange', label: '橙色预警', color: '#f5a623' },
-  { key: 'yellow', label: '黄色预警', color: '#f0c808' },
-  { key: 'none', label: '正常', color: '#4cb971' },
-  { key: 'unknown', label: '数据不足', color: '#8a919f' }
+  { key: 'red', label: '红色预警', color: '#dc2626' },
+  { key: 'orange', label: '橙色预警', color: '#d97706' },
+  { key: 'yellow', label: '黄色预警', color: '#eab308' },
+  { key: 'none', label: '正常', color: '#0d9488' },
+  { key: 'unknown', label: '数据不足', color: '#64748b' }
 ]
 const LEVEL_KEYS = new Set(LEVELS.map((item) => item.key))
 const LEVEL_TEXT = Object.fromEntries(LEVELS.map((item) => [item.key, item.label]))

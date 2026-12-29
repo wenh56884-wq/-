@@ -10,11 +10,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 import threading
-from datetime import datetime
-from typing import Any
 
 from app.audit import audit_event
 from app.logging_config import get_logger
@@ -73,31 +70,3 @@ def start_background_sync() -> None:
     thread = threading.Thread(
         target=_loop, args=(minutes * 60,), name="competition-sync", daemon=True)
     thread.start()
-
-
-def latest_notices(limit: int = 20) -> list[dict[str, Any]]:
-    """取最新通知（按发布日期倒序，同日按入库顺序）。"""
-    from engine.competition import _connect
-
-    conn = _connect()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT `标题` AS title, `发布日期` AS published_at, `链接` AS url, "
-                "       `来源` AS source, `抓取时间` AS fetched_at "
-                "FROM `竞赛通知` ORDER BY `发布日期` DESC, `编号` DESC LIMIT %s",
-                (int(limit),),
-            )
-            rows = [dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
-    for row in rows:
-        fetched = row.get("fetched_at")
-        row["fetched_at"] = fetched.strftime("%Y-%m-%d %H:%M:%S") if isinstance(
-            fetched, datetime) else (str(fetched) if fetched else "")
-    return rows
-
-
-def sync_now_async() -> None:
-    """供接口/测试手动触发一次同步（不阻塞请求）。"""
-    asyncio.get_event_loop().run_in_executor(None, sync_once)

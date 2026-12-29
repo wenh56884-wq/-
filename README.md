@@ -17,6 +17,27 @@
 所有数值由 `engine\` 确定性引擎计算，大模型只负责把结果组织成自然语言；
 身份与多租户隔离在数据层实现，不依赖前端。
 
+## 产品状态与验收边界（2026-12-14）
+
+**当前状态：本地开发部署待验收，不放行正式公网部署、真实试点或收费。**
+用户提供的上一轮 `1290 passed` 仅作历史基线，不能替代当前代码的本地实测。
+
+本阶段只验收 `127.0.0.1` 下的以下内容：
+
+- 企业主线：登录 → JD 解析 → 发布岗位 → 刷新回查 → 按岗找人 → 查看可信理由 →
+  创建联系请求 → 刷新回查联系状态。
+- 企业四视图：`/enterprise`、`/enterprise/jobs`、`/enterprise/talent`、
+  `/enterprise/candidate`；企业、教师、学生登录后分别进入 `/enterprise`、`/teacher`、`/student`，
+  路由与 API 不串角色。
+- 数据真实性：企业岗位、候选人授权、学生画像和联系记录均来自本地 MySQL / DuckDB 与
+  `engine`，合成数据必须明确标注，不使用前端静态结果冒充联调。
+- 测试证据：B2B 定向 pytest、当前全量 pytest、前端构建，以及七步主线的本机现场操作记录。
+
+公网演示账号及其共享口令、临时隧道、远程评委访问均**不属于本阶段验收清单**。
+本阶段只使用默认本机启动方式，不启用公网或局域网访问，也不需要配置公网演示开关或口令。
+正式公网部署须在本地放行后另行评审，
+不自动继承本地验收结论。“8 页”总体验收仍需权威页面清单，本地 B2B 先按上述企业四视图执行。
+
 ## 快速开始
 
 环境前提：Windows 11 + Python 3.12 + MySQL 8.0（已启动、`qihang` 库已建）+ Node 18+（构建前端用）。
@@ -31,9 +52,9 @@ python -m pip install -U pip
 pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 # 可选：只有运行 Spark 对拍测试时安装
 pip install -r requirements-spark.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-copy .env.example .env              # 填 SPARK_API_KEY / DEEPSEEK_API_KEY / MYSQL_PASSWORD / JWT_SECRET
+copy .env.example .env              # 填 SPARK_API_KEY / DEEPSEEK_API_KEY / MYSQL_PASSWORD / JWT_SECRET / DEMO_PASSWORD
 
-python scripts\init_db.py           # 建 MySQL + DuckDB 全部表（幂等，可重复执行）
+python scripts\init_db.py           # 建教学线 MySQL + DuckDB 基础表（幂等；B2B 表见下文）
 python scripts\seed_mock.py         # 灌四届学生约 1 万人（含 2026 级大一），确定性种子
 python scripts\load_jobs.py         # 清洗 5 份招聘数据灌入岗位库（职业差距/推荐依赖它）
 python scripts\seed_kb_academic.py  # 灌学业 / 职业规划类制度文档（知识库问答依赖它）
@@ -44,28 +65,48 @@ python -m agents.llm                # 验证实际启用的模型链路
 
 `JWT_SECRET` 必须是非占位符、至少 32 字符的随机值。缺失或过短时服务会拒绝启动，不再回退到默认密钥。
 
+校企 B2B 首次初始化还必须执行 `db\enterprise_b2b.sql`，确认 `企业`、`企业岗位`、`候选人授权`、
+`候选人联系记录` 四表存在。当前 `scripts\init_db.py` 尚未把该脚本纳入自动建表清单，因此不能宣称
+全新环境的 B2B 一键初始化已通过。
+
+确认 B2B 四表已建好、且允许复位本地演示租户 1000/1001 后，可灌入明确标注的合成企业与授权数据：
+
+```powershell
+python scripts\seed_enterprise_demo.py
+```
+
+注意：该脚本会把演示租户内撤销/过期授权恢复为有效，并清空演示企业联系记录；未经确认不要对
+非专用开发库执行。
+
 ### 启动
 
 ```powershell
-cd web; npm install; npm run build; cd ..     # 前端只需首次构建，产物在 web\dist
-scripts\start_qihang.bat                      # 默认 8000，只绑 127.0.0.1
-scripts\start_qihang.bat 8000 lan             # 绑 0.0.0.0，手机/平板可经局域网访问
+cd web
+npm install
+npm run build
+cd ..
+scripts\start_qihang.bat    # 默认 8000，只绑 127.0.0.1
 ```
 
-启动脚本依次做：环境自检 → 前端产物检查 → 起 uvicorn → 等 `/health` 通过 → 开浏览器 → 打印演示账号。
+启动脚本依次做：环境自检（可用 `--check` 只预检不启动）→ 前端产物检查 → 起 uvicorn
+（仅绑 `127.0.0.1`）→ 等 `/health` 通过 → 打开浏览器；脚本不打印任何账号口令。
+用法：`scripts\start_qihang.bat [端口] [--check]`，端口缺省 8000；历史 `lan` 局域网参数已移除，
+脚本不再接受该参数，也不会以终端输出作为口令依据。
 构建过 `web\dist` 后由 FastAPI 单服务托管，前后端同端口（默认 <http://127.0.0.1:8000>）。
+账号口令只以本地 `.env` 的 `DEMO_PASSWORD` 和实际种子结果为准。
 
-### 演示账号
+### 本地开发账号
 
-| 角色 | 账号 | 口令 | 说明 |
-|---|---|---|---|
-| 教师 | `T001` | `123456h` | 任教 40 个班 |
-| 学生（大四） | `AI20230001` | `123456h` | 2023 级 |
-| 学生（大一） | `AI20260001` | `123456h` | 2026 级，**学号是 8 位数字段**，不是 `AI2026001` |
+| 角色 | 账号 | 说明 |
+|---|---|---|
+| 企业 A | `ENT-DEMO-A` | 合成企业；需先运行 `seed_enterprise_demo.py` |
+| 企业 B | `ENT-DEMO-B` | 合成企业；用于跨企业隔离核验 |
+| 教师 | `T001` | 本地教师账号 |
+| 学生（大四） | `AI20230001` | 2023 级 |
+| 学生（大一） | `AI20260001` | 2026 级，**学号是 8 位数字段**，不是 `AI2026001` |
 
-演示账号口令统一为 `123456h`；该口令只用于本地/答辩演示，正式部署请改回强口令或关闭演示入口。
-
-公网临时演示用 `scripts\start_public_demo.bat` 启动，教师 T001 与四个年级演示学生共用口令 `123456h`；公网模式仍只允许白名单账号登录。
+以上账号口令只从本地 `.env` 的 `DEMO_PASSWORD` 获取，README 不记录共享口令。
+企业登录入口为 <http://127.0.0.1:8000/login?role=enterprise>，成功后应进入 `/enterprise`。
 
 登录页「演示账号」区点一下即自动填入。要换别的学生，先查一个真实存在的学号：
 `SELECT 学号, 姓名, 班级 FROM 学生 WHERE 年级 = '2026' LIMIT 5;`
@@ -76,6 +117,7 @@ scripts\start_qihang.bat 8000 lan             # 绑 0.0.0.0，手机/平板可�
 
 | 目的 | 命令 |
 |---|---|
+| 校企 B2B 定向测试 | `.venv\Scripts\python.exe -m pytest tests\test_enterprise_contract.py tests\test_candidate_search.py tests\test_candidate_search_quality.py -q` |
 | 日常全量测试（不含 Spark） | `.venv\Scripts\python.exe -m pytest tests -q -m "not spark"` |
 | 发布前全量测试（含 Spark） | `.venv\Scripts\python.exe -m pytest tests -q` |
 | 仅 Spark 对拍 | `pip install -r requirements-spark.txt` 后运行 `pytest tests\test_spark_features.py -q` |
@@ -83,6 +125,35 @@ scripts\start_qihang.bat 8000 lan             # 绑 0.0.0.0，手机/平板可�
 | 考核指标报告 | `python scripts\gen_kpi_report.py --out etl\docs\KPI.md` |
 | 交付核验报告 | `python scripts\gen_verify_report.py`（输出路径写死 `etl\docs\VERIFY.md`，目录不存在会自建） |
 | 配置教师任教范围 | `python scripts\seed_teacher_scope.py --classes AI2301,RJ2301` |
+
+### 本地开发放行条件
+
+以下条件必须全部取得**当前代码、当前本机环境**的实际证据，不能用历史测试数或页面截图相互替代：
+
+1. **环境可启动**：以默认参数运行 `scripts\start_qihang.bat`，实际仅监听 `127.0.0.1:8000`；
+   `/health` 返回 200，MySQL 与 DuckDB 均可用。企业主线不依赖公网或 LLM 在线。
+2. **数据可重建**：全新环境能执行 B2B 四表建表与合成种子；已有环境能幂等升级。
+   建表、种子脚本的实际输出需留存，不能把离线 mock 测试当作真实数据库联调。
+3. **身份与路由正确**：企业登录不填写租户或身份 ID；三角色主页、菜单和 API 权限互斥，
+   教师/学生调用企业 API 为 403，未登录为 401，伪造身份字段为 422。
+4. **七步主线闭环**：岗位和联系请求在刷新后均可回查；候选人顺序与 API 一致；详情展示命中、
+   缺口、建议、维度分、学期、引擎版本和来源；联系状态只显示“待处理”，不显示“已联系成功”。
+5. **P0 全部关闭**：联系请求具备持久化回查；后端强制要求 `contact` 级授权；无同口径绩点时
+   `gpa_gate` 不参与权重归一；MySQL / DuckDB 故障返回 5xx，不得伪装为空结果。
+6. **测试与构建通过**：上述 B2B 定向测试、`.venv\Scripts\python.exe -m pytest tests -q`、
+   `cd web; npm run build` 均保留完整输出；未执行、跳过和失败项单独列出，不计为通过。
+
+本地放行只表示本机开发主线可用，不表示性能、恢复演练、真实授权管理或商业收费已验收。
+
+### 本地验收前必须由用户确认
+
+1. **数据库可复位范围**：确认 `.env` 指向的是专用本地开发库，并明确是否允许
+   `seed_enterprise_demo.py` 复位演示租户 1000/1001、恢复演示授权及清空演示联系记录；
+   未允许则不得执行该种子脚本。
+2. **本地数据边界**：本阶段只使用明确标注的合成企业与授权数据；如改用真实企业或学生数据，
+   须另行确认授权、脱敏与验收口径。
+3. **“8 页”权威清单**：确认 8 个页面的名称及验收归属；未确认前只验收上述企业四视图，
+   不宣称 8 页总体验收通过。
 
 ## 目录结构
 
@@ -187,6 +258,8 @@ D:\qihang\
 
 ## 验收指标
 
+> 以下是教学线历史验收记录，不是 2026-12-14 校企 B2B 本地放行证据；B2B 以
+> 「产品状态与验收边界」和「本地开发放行条件」为准。
 > 状态依据最近一次实测（2026-11-03）：日常快速门禁 702 passed、10 deselected；
 > Spark 对拍 10 passed。合并口径为 712 passed。
 > `scripts\smoke_test.ps1` PASS 12 / FAIL 0。
@@ -414,7 +487,7 @@ D:\qihang\
   1. **审批工作流（人工审核）**：`工作流定义` 加 `是否需要审批`，新增 `工作流审批` 表，`工作流运行.状态` 扩充 `pending` / `rejected`。教师把流程设为需审批后，师生触发**只挂起不执行**，教师通过才真正跑，驳回则一步都不跑；审批通过时用**提交者**身份执行（学生提交的流程只会取到本人数据，不会变成审批人视角）。新增 `app\workflow_approval.py`、`app\routers\workflow.py` 的 `/approvals/pending` 与 `/runs/{id}/decide`（学生调用返回 403、重复审批返回 409），教师端新增「工作流审批」页，智能体触发需审批流程时返回 pending 话术而非谎报已执行。
   2. **多跳检索**：`agents\tools.py` 新增 `kb_search_deep`——模型判定第一跳不足以回答时改写检索词再补一跳（最多 2 跳），命中合并去重，引用编号与 `verify_citations` 口径不变；`AGENT_KB_MULTIHOP=0` 可退回单跳。补跳时**扩大召回**（`top_k` 翻倍至多 10），否则会把第一跳那几块再捞一遍、去重后等于白跳；返回新增 `new_hits` 字段标明多跳实际带回几块新原文，避免「跳了但没带回东西」被误当成收益。当前演示知识库已扩展到 32 份文档 / 43 个分块，多跳仍可按同一协议继续扩展语料。
   3. **自主规划（可切换）**：新增 `agents\auto_plan.py`，`AGENT_MODE=auto` 时由模型用 LangChain tool calling 自主选工具；**只替换「规划」这一步**，工具执行 / Critic 校验 / 降级模板全部照旧，学生端只暴露本人工具集（不给 `student_profile`、`warning_list`），模型不可用或选中越权工具则自动退回确定性路由。默认 `AGENT_MODE=graph` 不变。
-- README 大修：快速开始补完整初始化链路（`init_db` → `seed_mock` → `load_jobs` → 构建前端 → `start_qihang.bat`，含 `lan` 局域网模式）、演示账号表与查学号方式、常用命令表（测试 / 冒烟 / KPI 报告 / 任教范围）；目录结构按实际模块重写（`engine\` 22 个模块、`app\routers\` 13 个路由、`web\src\views\` 11 个页面、`rules\` 6 份规则词表）；验收指标 V1–V10 按 2026-10-28 实测勾选并补「依据」列（冒烟 PASS 12 / FAIL 0，pytest 527 passed），V10 标注文档位置待迁回。
+- README 大修：快速开始补完整初始化链路（`init_db` → `seed_mock` → `load_jobs` → 构建前端 → `start_qihang.bat`；旧版局域网模式已移除）、演示账号表与查学号方式、常用命令表（测试 / 冒烟 / KPI 报告 / 任教范围）；目录结构按实际模块重写（`engine\` 22 个模块、`app\routers\` 13 个路由、`web\src\views\` 11 个页面、`rules\` 6 份规则词表）；验收指标 V1–V10 按 2026-10-28 实测勾选并补「依据」列（冒烟 PASS 12 / FAIL 0，pytest 527 passed），V10 标注文档位置待迁回。
 - 修复大一账号登录不进去：根因是文档写的 `AI2026001`（7 位）与库中真实学号 `AI20260001`（8 位）不一致，认证要求「口令=学号」且账号必须精确存在，输错即 401。快速开始补账号表并注明 8 位格式，`seed_freshman.py` 标注废弃；登录页演示账号改为可点击填充，并补「学生（大一）AI20260001」；同步更正 `etl\docs\演示脚本.md`、`etl\docs\VERIFY.md` 的过期账号与班级规模描述。
 - 性能：修复教师端「学生档案」整页 14 秒才出数据——根因是 `read_features` 逐人读取画像，580 人的班级要开 580 次 DuckDB 连接（约 5.8 秒）。`engine\store.py` 新增 `read_student_features` 批量读取（一次连接 + IN 查询），`agents\tools.py` 的 `read_features` 改走批量；顺带把 `_job_demand` 的检索文本改为预构建、方向判定加单次调用内缓存（3 个维度不再各拼一遍、2 万条浏览记录不再重复匹配）。`/teacher/career-gap` 从 13.5~14.7s 降到约 1.1s，进程内 19969ms → 936ms，口径与返回结构不变（test_tools / test_profile / test_warning / test_api / test_metric_consistency 共 96 项通过）。
 - 前端：修复侧栏菜单双高亮（`web\src\layout\ShellLayout.vue`）——`isActive` 的前缀匹配导致访问 `/teacher/students` 时「班级总览」与「学生档案」同时点亮，改为与 `currentItem` 相同的最长匹配口径；学生端 `/student` 同类问题一并修复。
@@ -452,4 +525,4 @@ D:\qihang\
 - 新增 `teacher_class` 教师任教班级绑定与 `class_warning_threshold` 班级级阈值：教师只能访问自己绑定的班级；未绑定任何班级时教师端目录为空（不可见全校），用 `scripts/seed_teacher_scope.py` 配置。
 - 教师端「班级总览」新增“预警阈值”弹窗，可按班覆盖挂科/均分下滑/出勤率/分级门槛。
 - 新增 `scripts/seed_teacher_scope.py`：`--classes AI2201,RJ2201` 绑定任教范围，`--clear` 清空绑定（此后看不到任何班级）。
-- 教师端登录入口链接：`/login?role=teacher` 直达教师身份；演示账号 T001（绑定 AI2301/AI2401/AI2501）、T908208（AI2601）、T921028（AI2501），口令统一为 `123456h`。
+- 教师端登录入口链接：`/login?role=teacher` 直达教师身份；演示账号 T001（绑定 AI2301/AI2401/AI2501）、T908208（AI2601）、T921028（AI2501），口令从本地 `.env` 的 `DEMO_PASSWORD` 获取。

@@ -7,16 +7,17 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class LoginIn(BaseModel):
-    """登录入参：role + 账号 + 口令（tenant_id 可选，用于同账号多租户场景）。"""
+    """登录入参：仅 role + 账号 + 口令；租户由账号记录确定，禁止携带身份字段。"""
+
+    model_config = ConfigDict(extra="forbid")
 
     role: str = Field(description="teacher / student / enterprise")
     account: str = Field(description="教师传工号 employee_no，学生传学号 student_no，企业传企业账号")
     password: str = Field(description="明文口令，仅在内网 HTTPS 传输")
-    tenant_id: int | None = Field(default=None, description="可选：限定登录的租户")
 
 
 class LoginOut(BaseModel):
@@ -103,9 +104,3 @@ class HealthOut(BaseModel):
     db: str
     duckdb: str
     llm: str
-
-
-class ErrorOut(BaseModel):
-    """统一错误结构：只给中文 message，不外泄堆栈。"""
-
-    detail: str

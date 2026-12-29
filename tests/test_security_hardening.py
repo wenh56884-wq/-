@@ -1,5 +1,5 @@
 # tests/test_security_hardening.py
-# 职责：锁定安全收口——JWT fail-closed、匿名写接口、审计租户隔离。
+# 职责：锁定安全收口——JWT fail-closed、本地认证语义、匿名写接口、审计租户隔离。
 # 说明：JWT/审计写入为离线单测；接口鉴权使用 TestClient，不触发实际重建或重载。
 
 from __future__ import annotations
@@ -38,104 +38,97 @@ def test_jwt_secret_accepts_strong_value():
     assert auth._secret(_settings(secret)) == secret
 
 
-def test_public_demo_mode_requires_long_password_and_allowlist():
-    settings = SimpleNamespace(
-        jwt_secret="0123456789abcdef0123456789abcdef",
-        public_demo_mode=True,
-        public_demo_password="too-short",
-        public_demo_accounts="teacher:T001",
-    )
-    with pytest.raises(RuntimeError, match="PUBLIC_DEMO_PASSWORD"):
-        auth.validate_security_config(settings)
+# ---------------- 标准本地认证（账号/口令一律走库内摘要，无共享演示口令） ----------------
+class _RowCursor:
+    """返回预置账号行的最小游标（authenticate 只用 fetchall）。"""
 
-    settings.public_demo_password = "a" * 24
-    settings.public_demo_accounts = ""
-    with pytest.raises(RuntimeError, match="PUBLIC_DEMO_ACCOUNTS"):
-        auth.validate_security_config(settings)
+    def __init__(self, rows):
+        self._rows = rows
 
+    def __enter__(self):
+        return self
 
-def test_public_demo_mode_can_explicitly_allow_weak_password():
-    """显式开关才允许 123456h 这类短口令，默认仍要求 24+ 字符。"""
-    settings = SimpleNamespace(
-        jwt_secret="0123456789abcdef0123456789abcdef",
-        public_demo_mode=True,
-        public_demo_password="123456h",
-        public_demo_accounts="teacher:T001",
-        public_demo_allow_weak_password=True,
-    )
-    auth.validate_security_config(settings)  # 不抛异常即通过
+    def __exit__(self, *_args):
+        return False
+
+    def execute(self, _sql, _params):
+        return None
+
+    def fetchall(self):
+        return self._rows
 
 
-def test_public_demo_account_list_ignores_invalid_entries():
-    settings = SimpleNamespace(
-        public_demo_accounts=(
-            "teacher:T001,student:AI20230001,admin:root,student:"
-        )
-    )
-    assert auth._public_demo_accounts(settings) == {
-        ("teacher", "T001"), ("student", "AI20230001")
+class _OneRowConnection:
+    def __init__(self, rows):
+        self._rows = rows
+        self.closed = False
+
+    def cursor(self):
+        return _RowCursor(self._rows)
+
+    def close(self):
+        self.closed = True
+
+
+def _teacher_row(hash_value: str, tenant_id: int = 1) -> dict:
+    return {"id": 7, "tenant_id": tenant_id, "name": "本地教师",
+            "employee_no": "T001", "password_hash": hash_value}
+
+
+def test_authenticate_rejects_unknown_role():
+    """角色白名单：admin 等未知角色直接 None，不触库。"""
+    assert auth.authenticate("admin", "root", "whatever") is None
+
+
+def test_authenticate_rejects_wrong_password_and_maps_identity(monkeypatch):
+    """bcrypt 正常路径：口令错误返回 None；正确则返回标准身份映射（无任何演示分支）。"""
+    digest = auth.hash_password("right-pass")
+    monkeypatch.setattr(auth, "_connect",
+                        lambda: _OneRowConnection([_teacher_row(digest)]))
+    assert auth.authenticate("teacher", "T001", "wrong-pass") is None
+    assert auth.authenticate("teacher", "T001", "right-pass") == {
+        "role": "teacher", "tenant_id": 1, "actor_id": 7,
+        "account": "T001", "name": "本地教师",
+        "student_no": None, "enterprise_id": None,
     }
 
 
-def test_public_demo_mode_rejects_non_allowlisted_account(monkeypatch):
-    settings = SimpleNamespace(
-        public_demo_mode=True,
-        public_demo_password="a" * 24,
-        public_demo_accounts="teacher:T001",
-    )
-    monkeypatch.setattr(auth, "get_settings", lambda: settings)
-    monkeypatch.setattr(
-        auth, "_connect", lambda: pytest.fail("白名单外账号不应查询数据库")
-    )
-    assert auth.authenticate("student", "AI20230001", "a" * 24) is None
-
-
-def test_public_demo_mode_uses_shared_password_for_allowlisted_account(monkeypatch):
-    settings = SimpleNamespace(
-        public_demo_mode=True,
-        public_demo_password="a" * 24,
-        public_demo_accounts="teacher:T001",
-    )
-
-    class Cursor:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def execute(self, _sql, _params):
-            return None
-
-        def fetchall(self):
-            return [{
-                "id": 7,
-                "tenant_id": 1,
-                "name": "演示教师",
-                "employee_no": "T001",
-                "password_hash": "legacy-hash-is-not-used-in-public-demo-mode",
-            }]
-
-    class Connection:
-        def cursor(self):
-            return Cursor()
-
-        def close(self):
-            return None
-
-    monkeypatch.setattr(auth, "get_settings", lambda: settings)
-    monkeypatch.setattr(auth, "_connect", lambda: Connection())
-
-    assert auth.authenticate("teacher", "T001", "a" * 24) == {
-        "role": "teacher",
+@pytest.mark.parametrize("role", ["teacher", "student", "enterprise"])
+def test_login_rejects_client_supplied_tenant_id_without_db(monkeypatch, role):
+    """新契约（契约 §1.3/§5.1）：登录体携带 tenant_id → 422，且校验先行、不触库。"""
+    monkeypatch.setattr(auth, "_connect",
+                        lambda: pytest.fail("登录携带 tenant_id 不应查询数据库"))
+    client = TestClient(create_app())
+    resp = client.post("/auth/login", json={
+        "role": role, "account": "some-account", "password": "pw-123456",
         "tenant_id": 1,
-        "actor_id": 7,
-        "account": "T001",
-        "name": "演示教师",
-        "student_no": None,
-        "enterprise_id": None,
-    }
-    assert auth.authenticate("teacher", "T001", "wrong-password") is None
+    })
+    assert resp.status_code == 422, resp.text
+
+
+def test_enterprise_login_rejects_disabled_account(monkeypatch):
+    """企业账号 disabled 一律按「账号或口令错误」拒绝，不外泄状态；active 才给 enterprise_id。"""
+    base = {"id": 3, "tenant_id": 1000, "name": "本地演示企业A",
+            "employee_no": "ENT-DEMO-A", "password_hash": auth.hash_password("pw-123456")}
+    monkeypatch.setattr(auth, "_connect", lambda: _OneRowConnection([]))
+    assert auth.authenticate("enterprise", "ENT-DEMO-A", "pw-123456") is None
+    monkeypatch.setattr(auth, "_connect",
+                        lambda: _OneRowConnection([dict(base, status="disabled")]))
+    assert auth.authenticate("enterprise", "ENT-DEMO-A", "pw-123456") is None
+    monkeypatch.setattr(auth, "_connect",
+                        lambda: _OneRowConnection([dict(base, status="active")]))
+    identity = auth.authenticate("enterprise", "ENT-DEMO-A", "pw-123456")
+    assert identity is not None
+    assert identity["role"] == "enterprise" and identity["enterprise_id"] == 3
+
+
+def test_legacy_seed_hash_only_accepts_account_as_password(monkeypatch):
+    """存量演示摘要（sha256 由账号派生）：只认「口令=账号」约定，防任意口令撞库。"""
+    monkeypatch.setattr(auth, "_connect", lambda: _OneRowConnection(
+        [_teacher_row(auth._legacy_hash("T001"))]))
+    assert auth.authenticate("teacher", "T001", "T001") is not None
+    assert auth.authenticate("teacher", "T001", "123456h") is None
+    assert auth.authenticate("teacher", "T001", "random-guess") is None
 
 
 def test_app_startup_uses_jwt_validation(monkeypatch):

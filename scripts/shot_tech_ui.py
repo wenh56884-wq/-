@@ -1,5 +1,6 @@
 # scripts/shot_tech_ui.py
-# 职责：本地 preview（dist-cloud）科技感视觉层截图，落盘 logs/tech_ui 供人工复核。
+# 职责：本地 preview（web/dist）科技感视觉层截图，落盘 logs/tech_ui 供人工复核。
+# 公网演示已下线，本脚本只做本地构建产物的视觉复核，不承担公网截图职责。
 # 只做只读浏览与截图，不发通知、不写库。
 from __future__ import annotations
 

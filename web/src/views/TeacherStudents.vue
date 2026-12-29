@@ -136,85 +136,93 @@
         </el-card>
 
         <el-card shadow="never" class="bento-span-2 detail-card">
-          <el-empty v-if="!activeNo" description="先在左侧点一名学生，或在顶部输入学号直接查询" />
-          <el-skeleton :rows="10" animated v-else-if="detailLoading" />
+          <StatePanel
+            v-if="!activeNo"
+            variant="empty"
+            compact
+            title="请选择学生查看个人四维画像"
+            desc="在左侧学生名单点击任意一行，或在顶部输入学号直达个人档案与趋势图。"
+          />
+          <StatePanel
+            v-else-if="detailLoading"
+            variant="loading"
+            compact
+            title="正在读取学生四维画像与历史学期趋势…"
+          />
           <template v-else-if="detail.student_no">
             <div class="detail-head">
-              <div>
-                <span class="detail-name">{{ detail.name || '—' }}</span>
-                <span class="detail-no">{{ detail.student_no }}</span>
-                <el-tag :type="levelType(activeRow?.level)" effect="dark" size="small">
-                  {{ levelText(activeRow?.level) }}
-                </el-tag>
-                <el-tag type="danger" effect="plain" size="small">
-                  风险分 <count-number :value="activeRow?.risk_score" />
-                </el-tag>
+              <div class="detail-identity">
+                <div class="detail-avatar">{{ (detail.name || '?').slice(0, 1) }}</div>
+                <div>
+                  <div class="detail-title-row">
+                    <span class="detail-name">{{ detail.name || '—' }}</span>
+                    <span class="detail-no">{{ detail.student_no }}</span>
+                    <el-tag :type="levelType(activeRow?.level)" effect="dark" size="small">
+                      {{ levelText(activeRow?.level) }}
+                    </el-tag>
+                    <el-tag type="danger" effect="plain" size="small">
+                      风险分 <count-number :value="activeRow?.risk_score" />
+                    </el-tag>
+                  </div>
+                  <div class="detail-source">
+                    {{ detail.college || '-' }} · {{ detail.major || '-' }} · {{ detail.class_name || '-' }} · 数据源 {{ detail.source || '-' }} · 画像 v{{ detail.calc_version || '-' }}
+                  </div>
+                </div>
               </div>
               <div class="detail-side">
-                <el-button size="small" type="primary" plain @click="openGrades">查看成绩单</el-button>
-                <div class="detail-source">
-                  数据源 {{ detail.source || '-' }} · 画像版本 {{ detail.calc_version || '-' }}
-                </div>
+                <el-button size="small" type="primary" plain @click="openGrades">查看成绩单 ↗</el-button>
               </div>
             </div>
 
-            <el-descriptions :column="3" border size="small" class="detail-desc">
-              <el-descriptions-item label="学院">{{ detail.college || '-' }}</el-descriptions-item>
-              <el-descriptions-item label="专业">{{ detail.major || '-' }}</el-descriptions-item>
-              <el-descriptions-item label="班级">{{ detail.class_name || '-' }}</el-descriptions-item>
-              <el-descriptions-item label="年级">{{ detail.grade || '-' }}</el-descriptions-item>
-              <el-descriptions-item label="学期">{{ detail.term || '-' }}</el-descriptions-item>
-              <el-descriptions-item label="可用指标">{{ activeRow?.coverage ?? '-' }} 项</el-descriptions-item>
-              <el-descriptions-item label="缺失项">
-                <span v-if="!activeRow?.missing?.length">无</span>
-                <span v-else class="missing">{{ activeRow.missing.join('、') }}</span>
-              </el-descriptions-item>
-              <el-descriptions-item label="班内对比">
-                班均 {{ overview.avg_gpa ?? '-' }} · 本人 {{ stored.gpa ?? '-' }}
-              </el-descriptions-item>
-              <el-descriptions-item label="数据源">{{ detail.source || '-' }}</el-descriptions-item>
-              <el-descriptions-item label="画像版本">{{ detail.calc_version || '-' }}</el-descriptions-item>
-            </el-descriptions>
+            <div class="meta-pills">
+              <span class="meta-pill">年级 <b>{{ detail.grade || '-' }}</b></span>
+              <span class="meta-pill">学期 <b>{{ detail.term || '-' }}</b></span>
+              <span class="meta-pill">可用指标 <b>{{ activeRow?.coverage ?? '-' }} 项</b></span>
+              <span class="meta-pill">班均 / 本人 <b>{{ overview.avg_gpa ?? '-' }} / {{ stored.gpa ?? '-' }}</b></span>
+              <span v-if="activeRow?.missing?.length" class="meta-pill is-warn">
+                缺失项 <b>{{ activeRow.missing.join('、') }}</b>
+              </span>
+            </div>
 
-            <div class="card-title" style="margin-top: 12px">预警归因</div>
+            <div class="card-title" style="margin-top: 14px">预警归因与标签</div>
             <div class="reason-line">
-              <el-tag v-for="(r, i) in activeRow?.reasons || []" :key="i" type="danger" effect="plain">
+              <el-tag v-for="(r, i) in activeRow?.reasons || []" :key="i" type="danger" effect="light" size="small">
                 {{ r }}
               </el-tag>
-              <span v-if="!(activeRow?.reasons || []).length" class="muted">本学期没有触发项</span>
+              <span v-if="!(activeRow?.reasons || []).length" class="muted">本学期没有触发预警项</span>
             </div>
 
             <div class="tag-line">
-              <el-tag v-for="t in detail.tags || []" :key="t" class="tag-item">{{ t }}</el-tag>
+              <el-tag v-for="t in detail.tags || []" :key="t" class="tag-item" size="small" effect="plain">{{ t }}</el-tag>
               <span v-if="!(detail.tags || []).length" class="muted">暂无画像标签</span>
             </div>
 
-            <el-row :gutter="8">
-              <el-col :span="12">
+            <div class="chart-split">
+              <div class="chart-panel">
                 <div class="card-title">四维画像</div>
                 <div ref="radarRef" class="chart-box"></div>
-              </el-col>
-              <el-col :span="12">
+              </div>
+              <div class="chart-panel">
                 <div class="card-title">成绩趋势（各学期均分）</div>
                 <div ref="trendRef" class="chart-box"></div>
-              </el-col>
-            </el-row>
+              </div>
+            </div>
 
-            <div class="card-title" style="margin-top: 12px">画像指标明细</div>
-            <el-descriptions :column="4" border size="small">
-              <el-descriptions-item label="本学期均分">{{ stored.gpa ?? '-' }}</el-descriptions-item>
-              <el-descriptions-item label="成绩变化">{{ stored.gpa_trend ?? '-' }}</el-descriptions-item>
-              <el-descriptions-item label="挂科门次">{{ stored.fail_count ?? '-' }}</el-descriptions-item>
-              <el-descriptions-item label="出勤率">{{ rate(stored.attendance_rate) }}</el-descriptions-item>
-              <el-descriptions-item label="班级排名百分位">{{ pct(stored.class_rank_pct) }}</el-descriptions-item>
-              <el-descriptions-item label="专业排名百分位">{{ pct(stored.major_rank_pct) }}</el-descriptions-item>
-              <el-descriptions-item label="图书馆到馆">{{ stored.library_visit_cnt ?? '-' }}</el-descriptions-item>
-              <el-descriptions-item label="借阅活跃度">{{ stored.library_activity ?? '-' }}</el-descriptions-item>
-              <el-descriptions-item label="证书数">{{ stored.cert_count ?? '-' }}</el-descriptions-item>
-              <el-descriptions-item label="竞赛数">{{ stored.contest_count ?? '-' }}</el-descriptions-item>
-              <el-descriptions-item label="项目数">{{ stored.project_cnt ?? '-' }}</el-descriptions-item>
-              <el-descriptions-item label="选课偏好">{{ stored.course_pref ?? '-' }}</el-descriptions-item>
-            </el-descriptions>
+            <div class="card-title" style="margin-top: 14px">画像指标明细</div>
+            <div class="metric-matrix">
+              <div class="mm-cell"><span>本学期均分</span><b>{{ stored.gpa ?? '-' }}</b></div>
+              <div class="mm-cell"><span>成绩变化</span><b>{{ stored.gpa_trend ?? '-' }}</b></div>
+              <div class="mm-cell"><span>挂科门次</span><b>{{ stored.fail_count ?? '-' }}</b></div>
+              <div class="mm-cell"><span>出勤率</span><b>{{ rate(stored.attendance_rate) }}</b></div>
+              <div class="mm-cell"><span>班级排名百分位</span><b>{{ pct(stored.class_rank_pct) }}</b></div>
+              <div class="mm-cell"><span>专业排名百分位</span><b>{{ pct(stored.major_rank_pct) }}</b></div>
+              <div class="mm-cell"><span>图书馆到馆</span><b>{{ stored.library_visit_cnt ?? '-' }}</b></div>
+              <div class="mm-cell"><span>借阅活跃度</span><b>{{ stored.library_activity ?? '-' }}</b></div>
+              <div class="mm-cell"><span>证书数</span><b>{{ stored.cert_count ?? '-' }}</b></div>
+              <div class="mm-cell"><span>竞赛数</span><b>{{ stored.contest_count ?? '-' }}</b></div>
+              <div class="mm-cell"><span>项目数</span><b>{{ stored.project_cnt ?? '-' }}</b></div>
+              <div class="mm-cell"><span>选课偏好</span><b>{{ stored.course_pref ?? '-' }}</b></div>
+            </div>
 
             <el-alert class="note" type="info" :closable="false" show-icon
               :title="`班级整体瞄准的就业方向：${gap.target_direction || '—'}（班级样本 ${gap.sample_cnt ?? '-'} 条浏览），个人匹配度请参考上面的画像与预警`" />
@@ -241,6 +249,7 @@ import echarts from '../utils/echarts'
 
 import http from '../api/http'
 import CountNumber from '../components/CountNumber.vue'
+import StatePanel from '../components/common/StatePanel.vue'
 import ExportDialog from '../components/export/ExportDialog.vue'
 import { useClock } from '../composables/useSystemStatus'
 import { downloadFile } from '../utils/download'
@@ -576,13 +585,20 @@ function renderRadar(data) {
   radarChart.setOption(
     {
       tooltip: { trigger: 'item' },
-      radar: { indicator: keys.map((key) => ({ name: names[key], max: 1 })), radius: '64%' },
+      radar: {
+        indicator: keys.map((key) => ({ name: names[key], max: 1 })),
+        radius: '64%',
+        axisName: { color: '#475569', fontSize: 12 },
+        splitArea: { areaStyle: { color: ['rgba(25, 81, 195, 0.025)', 'rgba(25, 81, 195, 0.055)'] } },
+        splitLine: { lineStyle: { color: '#e2e8f0' } }
+      },
       series: [
         {
           type: 'radar',
-          areaStyle: { opacity: 0.25 },
-          lineStyle: { color: '#e5484d' },
-          itemStyle: { color: '#e5484d' },
+          areaStyle: { color: 'rgba(25, 81, 195, 0.18)' },
+          lineStyle: { color: '#1951c3', width: 2 },
+          itemStyle: { color: '#1951c3' },
+          symbolSize: 6,
           animationDuration: 700,
           data: [{ name: '四维画像', value: keys.map((key) => Number(dims[key] ?? 0)) }]
         }
@@ -598,17 +614,23 @@ function renderTrend(data) {
   const series = data?.gpa_trend_series || []
   trendChart.setOption(
     {
-      grid: { left: 44, right: 16, top: 24, bottom: 28 },
+      grid: { left: 42, right: 16, top: 20, bottom: 28 },
       tooltip: { trigger: 'axis' },
-      xAxis: { type: 'category', data: series.map((row) => row.term), boundaryGap: false },
-      yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: '#e4e7ee' } } },
+      xAxis: { type: 'category', data: series.map((row) => row.term), boundaryGap: false, axisLabel: { color: '#64748b', fontSize: 11 } },
+      yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: '#eef2f7' } }, axisLabel: { color: '#64748b', fontSize: 11 } },
       series: [
         {
           type: 'line',
           smooth: true,
           symbolSize: 7,
-          areaStyle: { opacity: 0.15 },
-          itemStyle: { color: '#e5484d' },
+          areaStyle: {
+            color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+              { offset: 0, color: 'rgba(13, 148, 136, 0.22)' },
+              { offset: 1, color: 'rgba(13, 148, 136, 0.02)' }
+            ])
+          },
+          lineStyle: { color: '#0d9488', width: 2.2 },
+          itemStyle: { color: '#0d9488' },
           data: series.map((row) => row.gpa),
           animationDuration: 700
         }
@@ -722,7 +744,41 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background: #f8fafd;
+  border: 1px solid var(--qh-border);
+}
+
+.detail-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.detail-avatar {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #1d5ee0, #1951c3);
+  color: #fff;
+  font-size: 19px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.detail-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .detail-side {
@@ -734,22 +790,96 @@ onBeforeUnmount(() => {
 
 .detail-name {
   font-size: 18px;
-  font-weight: 600;
-  margin-right: 8px;
+  font-weight: 700;
 }
 
 .detail-no {
-  color: #5f6672;
-  margin-right: 10px;
+  font-family: var(--cf-font-mono);
+  font-size: 13px;
+  color: var(--qh-text-sub);
 }
 
 .detail-source {
+  margin-top: 3px;
   font-size: 12px;
-  color: #5f6672;
+  color: var(--qh-text-mute);
 }
 
-.detail-desc {
-  margin-bottom: 4px;
+.meta-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.meta-pill {
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #f8fafd;
+  border: 1px solid var(--qh-border);
+  font-size: 12.5px;
+  color: var(--qh-text-sub);
+}
+
+.meta-pill b {
+  color: var(--qh-text);
+  margin-left: 4px;
+}
+
+.meta-pill.is-warn b {
+  color: var(--qh-orange);
+}
+
+.chart-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.chart-panel {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--qh-border);
+  background: #fbfcfe;
+}
+
+.metric-matrix {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mm-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #f8fafd;
+  border: 1px solid var(--qh-border);
+}
+
+.mm-cell span {
+  font-size: 11.5px;
+  color: var(--qh-text-mute);
+}
+
+.mm-cell b {
+  font-family: var(--cf-font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--qh-text);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+  .chart-split {
+    grid-template-columns: 1fr;
+  }
+
+  .metric-matrix {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .reason-line,

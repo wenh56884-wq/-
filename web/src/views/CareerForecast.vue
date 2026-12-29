@@ -328,9 +328,12 @@
         </div>
       </template>
 
-      <div v-else class="bento-card bento-span-4">
-        <el-skeleton :rows="6" animated />
-      </div>
+      <StatePanel
+        v-else
+        class="bento-span-4"
+        variant="loading"
+        title="正在读取你的成绩与招考公告并计算四维竞争力…"
+      />
     </div>
   </div>
 </template>
@@ -339,6 +342,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import http from '../api/http'
+import StatePanel from '../components/common/StatePanel.vue'
 
 const GOALS = [
   { value: '考公', label: '考公' },
@@ -451,11 +455,11 @@ onMounted(load)
   border-left: 4px solid #9aa1ad;
 }
 
-.verdict.tier-a { border-left-color: #16a34a; }
-.verdict.tier-b { border-left-color: #1951c3; }
-.verdict.tier-c { border-left-color: #d97706; }
-.verdict.tier-d { border-left-color: #dc2626; }
-.verdict.tier-u { border-left-color: #6b7280; }
+.verdict.tier-a { border-left-color: var(--qh-teal, #0d9488); }
+.verdict.tier-b { border-left-color: var(--qh-primary, #1951c3); }
+.verdict.tier-c { border-left-color: var(--qh-orange, #d97706); }
+.verdict.tier-d { border-left-color: var(--qh-red, #dc2626); }
+.verdict.tier-u { border-left-color: #64748b; }
 
 .tier-line {
   display: flex;
@@ -470,17 +474,19 @@ onMounted(load)
   justify-content: center;
   width: 56px;
   height: 56px;
-  border-radius: 18px;
+  border-radius: 16px;
+  font-family: var(--cf-font-mono);
   font-size: 26px;
-  font-weight: 700;
+  font-weight: 750;
   color: #fff;
-  background: #9aa1ad;
+  background: #94a3b8;
+  box-shadow: 0 8px 18px -6px rgba(15, 23, 42, 0.25);
 }
 
-.tier-a .tier-badge { background: #16a34a; }
-.tier-b .tier-badge { background: #1951c3; }
-.tier-c .tier-badge { background: #d97706; }
-.tier-d .tier-badge { background: #dc2626; }
+.tier-a .tier-badge { background: linear-gradient(135deg, #0d9488, #0f766e); }
+.tier-b .tier-badge { background: linear-gradient(135deg, #1d5ee0, #1951c3); }
+.tier-c .tier-badge { background: linear-gradient(135deg, #f59e0b, #d97706); }
+.tier-d .tier-badge { background: linear-gradient(135deg, #ef4444, #dc2626); }
 
 .tier-num b {
   font-size: 34px;
@@ -649,11 +655,11 @@ onMounted(load)
   transition: width 420ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
-/* 等级色阶用 Apple 系统色纯色：绿/蓝/橙/红承载数据语义，避免渐变 */
-.bar-fill.lv-strong { background: #34c759; }
-.bar-fill.lv-fair { background: #1951c3; }
-.bar-fill.lv-weak { background: #ff9500; }
-.bar-fill.lv-poor { background: #ff3b30; }
+/* 等级色阶统一到星港航图语义色 */
+.bar-fill.lv-strong { background: var(--qh-teal, #0d9488); }
+.bar-fill.lv-fair { background: var(--qh-primary, #1951c3); }
+.bar-fill.lv-weak { background: var(--qh-orange, #d97706); }
+.bar-fill.lv-poor { background: var(--qh-red, #dc2626); }
 
 .dim-evidence {
   margin: 8px 0 0;

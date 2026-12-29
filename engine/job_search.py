@@ -45,8 +45,6 @@ FIELD_LABELS = {
     "desc": "职位描述",
 }
 
-_ENG_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9+\-#.]{1,}")
-_ZH_CLEAN_RE = re.compile(r"[^一-鿿]")
 # 关键词切分：按空白、常见标点切开（用户可能输入「Java 开发」或「Java,开发」）
 _SPLIT_RE = re.compile(r"[\s,，、;；/|]+")
 
@@ -56,20 +54,6 @@ _SPLIT_RE = re.compile(r"[\s,，、;；/|]+")
 # ================================================================
 def norm_token(token: str) -> str:
     return str(token or "").strip().lower()
-
-
-def tokens_of(text: str) -> set[str]:
-    """切成可比对的特征词：英文/数字串（≥2 字符）+ 中文整词与二元组。"""
-    low = norm_token(text)
-    out: set[str] = set()
-    for match in _ENG_TOKEN_RE.finditer(low):
-        out.add(match.group(0))
-    zh = _ZH_CLEAN_RE.sub("", low)
-    if zh:
-        out.add(zh)
-        for i in range(len(zh) - 1):
-            out.add(zh[i:i + 2])
-    return out
 
 
 def parse_keywords(query: str) -> list[str]:

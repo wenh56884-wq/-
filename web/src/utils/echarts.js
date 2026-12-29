@@ -38,22 +38,3 @@ echarts.use([
 ])
 
 export default echarts
-
-// ---------- 科技感图表渐变：纯视觉工具，不参与任何业务计算 ----------
-// 供各图表 series.areaStyle / itemStyle 取用，统一走 --tech-chart-* 同色系。
-// 用法：areaStyle: { color: techAreaGradient() }
-export function techAreaGradient() {
-  return new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-    { offset: 0, color: 'rgba(25, 81, 195, 0.42)' },
-    { offset: 0.6, color: 'rgba(43, 122, 224, 0.16)' },
-    { offset: 1, color: 'rgba(0, 194, 255, 0.02)' }
-  ])
-}
-
-// 柱状图自下而上的靛蓝→青渐变
-export function techBarGradient() {
-  return new echarts.graphic.LinearGradient(0, 1, 0, 0, [
-    { offset: 0, color: 'rgba(0, 194, 255, 0.55)' },
-    { offset: 1, color: '#1951c3' }
-  ])
-}

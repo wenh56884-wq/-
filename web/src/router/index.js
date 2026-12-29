@@ -106,11 +106,16 @@ const routes = [
         meta: { title: '页面不存在' } }
     ]
   },
-  // 智能助手已升级为独立页面，旧的 /assistant 地址重定向到新页，避免历史链接白屏
+  // 智能助手已升级为独立页面，旧的 /assistant 地址按角色重定向，避免历史链接白屏。
+  // 企业端没有助手页面：回企业工作台，不能先落到学生端再被守卫弹回（角色路由串味）。
   {
     path: '/assistant',
-    redirect: () => (localStorage.getItem('qh_role') === 'teacher'
-      ? '/teacher/assistant' : '/student/assistant')
+    redirect: () => {
+      const role = localStorage.getItem('qh_role')
+      if (role === 'teacher') return '/teacher/assistant'
+      if (role === 'enterprise') return '/enterprise'
+      return '/student/assistant'
+    }
   },
   // 企业端 B2B：身份由 JWT 注入 enterprise_id，路由层只做入口体验（铁律 2/3 的边界在数据层）
   {

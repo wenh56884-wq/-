@@ -1,7 +1,7 @@
 <template>
   <div class="page bento-page">
     <div class="bento-grid">
-      <!-- 航线页头：三个总数都由后端 COUNT 返回，前端不做任何统计 -->
+      <!-- 企业工作台 Hero：所有总数严格由后端 COUNT 返回 -->
       <RouteHero
         class="bento-span-4 hero-slot qh-reveal qh-hero"
         :style="{ '--qh-index': 0 }"
@@ -13,79 +13,146 @@
       >
         <template #actions>
           <el-button type="primary" @click="goTalent()">按岗找人</el-button>
-          <el-button @click="goJobs">发布岗位</el-button>
+          <el-button @click="goJobs">发布新岗位</el-button>
         </template>
       </RouteHero>
 
-      <!-- 接口未就绪：只显示错误与重试，不渲染任何数字 -->
-      <section v-if="error" class="bento-card bento-span-4 state-panel is-error" role="alert">
-        <h2>{{ error }}</h2>
-        <p>本页不使用示例数字代替真实结果，请稍后重试。</p>
-        <el-button type="primary" :loading="loading" @click="loadAll">重试</el-button>
-      </section>
-      <section v-else-if="loading" class="bento-card bento-span-4 state-panel" role="status">
-        <span class="loading-dot" aria-hidden="true" />
-        正在读取企业岗位数据…
-      </section>
+      <StatePanel
+        v-if="error"
+        class="bento-span-4"
+        :variant="errorStatus === 403 ? 'forbidden' : errorStatus === 409 ? 'conflict' : 'error'"
+        :code="errorStatus ? `HTTP ${errorStatus}` : ''"
+        :title="error"
+        desc="本页不使用示例数字代替真实结果，请确认服务连接或权限后重试。"
+        retryable
+        :retrying="loading"
+        @retry="loadAll"
+      />
+
+      <StatePanel
+        v-else-if="loading"
+        class="bento-span-4"
+        variant="loading"
+        title="正在同步企业岗位与状态统计…"
+      />
 
       <template v-else>
-        <section class="bento-card bento-span-4 filter-bar qh-reveal" :style="{ '--qh-index': 1 }">
-          <el-form inline @submit.prevent>
-            <el-form-item label="岗位状态">
-              <el-select v-model="status" clearable placeholder="全部状态" style="width: 150px" @change="reload">
-                <el-option label="进行中" value="open" />
-                <el-option label="已关闭" value="closed" />
-              </el-select>
-            </el-form-item>
-            <el-form-item>
-              <el-button :loading="listLoading" @click="reload">刷新</el-button>
-            </el-form-item>
-          </el-form>
-          <div class="engine-line">
-            <span>分页 total 与各状态数量均由后端 COUNT 返回，前端不做统计。</span>
+        <!-- 状态筛选分段条 -->
+        <section class="bento-card bento-span-4 toolbar-card qh-reveal" :style="{ '--qh-index': 1 }">
+          <div class="toolbar-row">
+            <div class="status-pills" role="tablist" aria-label="按岗位状态筛选">
+              <button
+                type="button"
+                class="status-pill"
+                :class="{ 'is-active': status === '' }"
+                @click="pickStatus('')"
+              >
+                <span>全部岗位</span>
+                <b>{{ countAll ?? '—' }}</b>
+              </button>
+              <button
+                type="button"
+                class="status-pill is-open"
+                :class="{ 'is-active': status === 'open' }"
+                @click="pickStatus('open')"
+              >
+                <i class="pill-dot" />
+                <span>进行中</span>
+                <b>{{ countOpen ?? '—' }}</b>
+              </button>
+              <button
+                type="button"
+                class="status-pill is-closed"
+                :class="{ 'is-active': status === 'closed' }"
+                @click="pickStatus('closed')"
+              >
+                <i class="pill-dot" />
+                <span>已关闭</span>
+                <b>{{ countClosed ?? '—' }}</b>
+              </button>
+            </div>
+
+            <div class="toolbar-actions">
+              <span class="engine-note">分页 total 与状态数量均由后端 COUNT 返回</span>
+              <el-button size="small" :loading="listLoading" @click="reload">刷新列表</el-button>
+            </div>
           </div>
         </section>
 
+        <!-- 岗位目录表 -->
         <section class="bento-card bento-span-4 qh-reveal" :style="{ '--qh-index': 2 }">
-          <el-table v-loading="listLoading" :data="jobs">
-            <el-table-column prop="title" label="岗位名称" min-width="180" show-overflow-tooltip />
-            <el-table-column label="状态" width="96">
-              <template #default="{ row }">
-                <el-tag :type="row.status === 'open' ? 'success' : 'info'" size="small">
-                  {{ row.status === 'open' ? '进行中' : row.status === 'closed' ? '已关闭' : row.status }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="方向" min-width="130">
-              <template #default="{ row }">{{ row.parsed_jd?.direction || '—' }}</template>
-            </el-table-column>
-            <el-table-column label="技能要求" min-width="220">
-              <template #default="{ row }">
-                <span v-if="row.parsed_jd?.skill_tags?.length" class="tag-line">
-                  <el-tag v-for="t in row.parsed_jd.skill_tags.slice(0, 5)" :key="t" size="small" class="skill-tag">{{ t }}</el-tag>
-                </span>
-                <span v-else>—</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="创建时间" width="180">
-              <template #default="{ row }">{{ row.created_at || '—' }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="150" fixed="right">
-              <template #default="{ row }">
-                <el-button size="small" type="primary" plain @click="goTalent(row.job_id)">按此岗位找人</el-button>
-              </template>
-            </el-table-column>
-            <template #empty>该企业还没有岗位，去「岗位管理」发布第一个岗位。</template>
-          </el-table>
-          <div class="pager-line">
-            <el-pagination
-              layout="total, prev, pager, next"
-              :total="total"
-              :current-page="page"
-              :page-size="pageSize"
-              @current-change="onPage"
-            />
-          </div>
+          <StatePanel
+            v-if="!listLoading && !jobs.length"
+            variant="empty"
+            compact
+            title="当前筛选条件下暂无岗位"
+            desc="前往「岗位管理」粘贴 JD，规则引擎将自动提取方向、门槛与技能标签。"
+          >
+            <template #actions>
+              <el-button type="primary" @click="goJobs">去发布第一个岗位</el-button>
+            </template>
+          </StatePanel>
+
+          <template v-else>
+            <el-table v-loading="listLoading" :data="jobs" stripe>
+              <el-table-column prop="title" label="岗位名称" min-width="200" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <span class="job-name-cell">{{ row.title || '—' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="104">
+                <template #default="{ row }">
+                  <el-tag :type="row.status === 'open' ? 'success' : 'info'" size="small" effect="light">
+                    {{ row.status === 'open' ? '进行中' : row.status === 'closed' ? '已关闭' : row.status || '—' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="方向" min-width="130">
+                <template #default="{ row }">
+                  <span v-if="row.parsed_jd?.direction" class="dir-chip">{{ row.parsed_jd.direction }}</span>
+                  <span v-else class="muted">—</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="技能要求" min-width="240">
+                <template #default="{ row }">
+                  <span v-if="row.parsed_jd?.skill_tags?.length" class="tag-line">
+                    <el-tag v-for="t in row.parsed_jd.skill_tags.slice(0, 5)" :key="t" size="small" effect="plain" class="skill-tag">{{ t }}</el-tag>
+                  </span>
+                  <span v-else class="muted">—</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="创建时间" width="175">
+                <template #default="{ row }">
+                  <span class="mono-cell">{{ row.created_at || '—' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="150" fixed="right">
+                <template #default="{ row }">
+                  <el-button
+                    size="small"
+                    type="primary"
+                    plain
+                    :disabled="row.status === 'closed'"
+                    @click="goTalent(row.job_id)"
+                  >
+                    按此岗位找人
+                  </el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+
+            <div class="pager-line">
+              <el-pagination
+                v-if="total !== null && total !== undefined"
+                layout="total, prev, pager, next"
+                :total="total"
+                :current-page="page"
+                :page-size="pageSize"
+                @current-change="onPage"
+              />
+              <span v-else class="muted">共 — 条</span>
+            </div>
+          </template>
         </section>
       </template>
     </div>
@@ -93,33 +160,33 @@
 </template>
 
 <script setup>
-// 职责：企业端工作台——岗位总览 + 各状态数量（全部由后端返回）+ 按岗找人入口。
-// 身份由后端 JWT 注入，前端不传企业编号；这里不计算、不补齐任何数值。
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { listJobs } from '../api/enterprise'
+import { errorMessage } from '../api/http'
 import RouteHero from '../components/brand/RouteHero.vue'
+import StatePanel from '../components/common/StatePanel.vue'
 
 const router = useRouter()
 
 const loading = ref(true)
 const error = ref('')
+const errorStatus = ref(0)
 const listLoading = ref(false)
 const jobs = ref([])
-const total = ref(0) // 后端 COUNT，前端不自算
+const total = ref(null)
 const page = ref(1)
 const pageSize = ref(20)
 const status = ref('')
-// 三个总数分别来自三次后端 COUNT；未加载完成前显示占位，不用 0 冒充
 const countAll = ref(null)
 const countOpen = ref(null)
 const countClosed = ref(null)
 
 const heroStats = computed(() => [
-  { label: '全部岗位', value: countAll.value === null ? '—' : countAll.value },
-  { label: '进行中', value: countOpen.value === null ? '—' : countOpen.value, tone: 'good' },
-  { label: '已关闭', value: countClosed.value === null ? '—' : countClosed.value, tone: 'unknown' },
+  { label: '全部岗位', value: countAll.value ?? '—' },
+  { label: '进行中', value: countOpen.value ?? '—', tone: 'good' },
+  { label: '已关闭', value: countClosed.value ?? '—', tone: 'unknown' }
 ])
 
 async function loadList() {
@@ -129,10 +196,12 @@ async function loadList() {
     if (status.value) params.status = status.value
     const { data } = await listJobs(params)
     jobs.value = data.items || []
-    total.value = data.total || 0
+    total.value = data.total ?? null
     error.value = ''
+    errorStatus.value = 0
   } catch (err) {
-    error.value = err?.response?.data?.detail || '岗位列表读取失败'
+    errorStatus.value = err?.response?.status || 0
+    error.value = errorMessage(err, '岗位列表读取失败')
   } finally {
     listLoading.value = false
   }
@@ -142,23 +211,32 @@ async function loadCounts() {
   const [all, open, closed] = await Promise.all([
     listJobs({ page: 1, page_size: 1 }),
     listJobs({ status: 'open', page: 1, page_size: 1 }),
-    listJobs({ status: 'closed', page: 1, page_size: 1 }),
+    listJobs({ status: 'closed', page: 1, page_size: 1 })
   ])
-  countAll.value = all.data.total
-  countOpen.value = open.data.total
-  countClosed.value = closed.data.total
+  countAll.value = all.data.total ?? null
+  countOpen.value = open.data.total ?? null
+  countClosed.value = closed.data.total ?? null
 }
 
 async function loadAll() {
   loading.value = true
+  error.value = ''
+  errorStatus.value = 0
   try {
     await loadCounts()
     await loadList()
   } catch (err) {
-    error.value = err?.response?.data?.detail || '企业工作台读取失败'
+    errorStatus.value = err?.response?.status || 0
+    error.value = errorMessage(err, '企业工作台读取失败')
   } finally {
     loading.value = false
   }
+}
+
+function pickStatus(next) {
+  if (status.value === next) return
+  status.value = next
+  reload()
 }
 
 function reload() {
@@ -183,66 +261,114 @@ onMounted(loadAll)
 </script>
 
 <style scoped>
-.state-panel {
-  min-height: 220px;
+.toolbar-card {
+  padding: 14px 20px;
+}
+
+.toolbar-row {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 10px;
-  padding: 28px;
-  color: var(--qh-text-sub, #5b6472);
-}
-
-.state-panel.is-error {
-  border-color: rgba(216, 59, 50, 0.4);
-}
-
-.state-panel h2 {
-  margin: 0;
-  color: #d83b32;
-  font-size: 17px;
-}
-
-.state-panel p {
-  margin: 0;
-  font-size: 13px;
-}
-
-.loading-dot {
-  width: 10px;
-  height: 10px;
-  border: 2px solid #4c6ef5;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: ent-spin 800ms linear infinite;
-}
-
-@keyframes ent-spin {
-  to { transform: rotate(360deg); }
-}
-
-.engine-line {
-  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
   flex-wrap: wrap;
+}
+
+.status-pills {
+  display: inline-flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border: 1px solid var(--qh-border);
+  border-radius: 999px;
+  background: #f8fafd;
+  color: var(--qh-text-sub);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.status-pill b {
+  font-family: var(--cf-font-mono);
+  font-size: 12.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: var(--qh-text);
+}
+
+.status-pill.is-active {
+  border-color: var(--qh-primary);
+  background: #eaf0ff;
+  color: var(--qh-primary-deep);
+}
+
+.status-pill.is-active b {
+  background: var(--qh-primary);
+  color: #ffffff;
+}
+
+.pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+
+.status-pill.is-open .pill-dot { background: var(--qh-teal); }
+
+.toolbar-actions {
+  display: flex;
+  align-items: center;
   gap: 12px;
-  color: var(--qh-text-mute, #8a93a3);
+  flex-wrap: wrap;
+}
+
+.engine-note {
   font-size: 12px;
+  color: var(--qh-text-mute);
+}
+
+.job-name-cell {
+  font-weight: 650;
+  color: var(--qh-text);
+}
+
+.dir-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: var(--qh-text-sub);
+  font-size: 12px;
+  font-weight: 550;
 }
 
 .tag-line {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
 }
 
 .skill-tag {
-  font-weight: 400;
+  font-weight: 500;
+}
+
+.mono-cell {
+  font-family: var(--cf-font-mono);
+  font-size: 12.5px;
+  color: var(--qh-text-sub);
 }
 
 .pager-line {
   display: flex;
   justify-content: flex-end;
-  margin-top: 14px;
+  margin-top: 16px;
 }
 </style>

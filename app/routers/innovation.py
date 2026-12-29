@@ -12,7 +12,6 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from agents.tools import ToolContext
 from app.auth import get_current_ctx
-from app.config import get_settings
 from engine.innovation import ENGINE_VERSION, build_overview
 
 logger = logging.getLogger(__name__)

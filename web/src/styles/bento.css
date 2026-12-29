@@ -1,24 +1,22 @@
 /* web/src/styles/bento.css
-   职责：Bento Grid 设计系统（便当盒布局）——4 列网格 / 尺寸差异 / 大圆角 / 弹簧缓动。
-   用法：页面外层 .bento-page，内部 .bento-grid + .bento-card + .bento-span-*；不引入 Tailwind。 */
+   职责：Bento 4列空间网格系统——统一圆角、层次、响应式跨列规则与卡片内排版。 */
 
 :root {
-  /* Medusa 设计 token 映射：Bento 卡片沿用便当盒布局，配色统一到浅青白 + 珊瑚红 */
-  --bento-bg: #f7f8fa;
-  --bento-surface: #ffffff;
-  --bento-border: #e4e7ee;
-  --bento-border-strong: #cfd4de;
-  --bento-text: #16181d;
-  --bento-sub: #5f6672;
-  --bento-mute: #6b7280;
-  --bento-accent: #1951c3;
-  --bento-accent-soft: #e9efff;
-  --bento-radius: 20px;
+  --bento-bg: var(--qh-bg, #f3f5f9);
+  --bento-surface: var(--qh-surface, #ffffff);
+  --bento-border: var(--qh-border, #e2e8f0);
+  --bento-border-strong: var(--qh-border-strong, #cbd5e1);
+  --bento-text: var(--qh-text, #0f172a);
+  --bento-sub: var(--qh-text-sub, #475569);
+  --bento-mute: var(--qh-text-mute, #64748b);
+  --bento-accent: var(--qh-primary, #1951c3);
+  --bento-accent-soft: var(--qh-primary-soft, #eaf0ff);
+  --bento-radius: 16px;
   --bento-radius-sm: 10px;
-  --bento-gap: 20px;
-  --bento-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 12px 34px rgba(30, 64, 175, 0.07);
-  --bento-shadow-hover: 0 2px 4px rgba(15, 23, 42, 0.05), 0 20px 44px rgba(30, 64, 175, 0.14);
-  --bento-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --bento-gap: 18px;
+  --bento-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 8px 24px -10px rgba(15, 23, 42, 0.08);
+  --bento-shadow-hover: 0 4px 12px rgba(15, 23, 42, 0.06), 0 16px 36px -14px rgba(25, 81, 195, 0.16);
+  --bento-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .bento-page {
@@ -27,12 +25,10 @@
 
 @media (min-width: 1024px) {
   .bento-page {
-    /* 与全局 .page 的 24px 一致：保证页面首卡与顶栏品牌、AI 问法条左缘同线 */
     padding: 24px;
   }
 }
 
-/* 4 列网格：桌面 4、平板 2、手机 1；gap 全程一致 */
 .bento-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -45,163 +41,78 @@
 .bento-span-4 { grid-column: span 4; }
 .bento-row-2 { grid-row: span 2; }
 
-/* 卡片：Bento 的基础单元 = iOS 小组件手感 */
+/* 基础卡片 */
 .bento-card {
   position: relative;
   min-width: 0;
-  /* 与 .bento-page 的 24px 同模数：卡片内文字不贴边，整页只有 16（手机）/24 两档 */
-  padding: 26px;
-  /* 极浅的自上而下渐变：白 → 近白，比纯白更有“材质” */
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(250, 252, 255, 0.98) 100%);
+  padding: 24px;
+  background: var(--bento-surface);
   border: 1px solid var(--bento-border);
   border-radius: var(--bento-radius);
   box-shadow: var(--bento-shadow);
   transition:
-    transform 260ms var(--bento-ease),
-    box-shadow 260ms var(--bento-ease),
-    border-color 260ms var(--bento-ease);
+    transform 240ms var(--bento-ease),
+    box-shadow 240ms var(--bento-ease),
+    border-color 240ms var(--bento-ease);
 }
 
-/* 卡片顶部的细高光让白底在浅灰背景上保留轮廓，避免整站“白板化”。 */
 .bento-card::before {
   content: '';
   position: absolute;
   inset: 0 12% auto;
   height: 1px;
   border-radius: 999px;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.95), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.9), transparent);
   pointer-events: none;
 }
 
-/* 悬停时浮起 2px + 靛蓝柔光，卡片“亮起来”而不是只加深阴影 */
 .bento-card:hover {
   border-color: rgba(25, 81, 195, 0.28);
-  box-shadow: var(--bento-shadow-hover), 0 0 0 3px rgba(30, 64, 175, 0.055);
+  box-shadow: var(--bento-shadow-hover);
 }
 
 .bento-card:active {
-  /* Haptic：按下时极轻微回缩，模拟物理按压 */
-  transform: scale(0.995);
+  transform: scale(0.996);
 }
 
-/* ---------- Hero 卡：页面顶部主视觉（顶栏导航版式配套） ----------
-   用法：<section class="bento-card hero-card">，高度 160~200px，
-   别把首屏数据挤到折叠线以下。里面放一句话结论 + 2~3 个关键指标 + 主按钮。
-   底色：深墨打底 + 靛蓝/青两团极光，深色但不死板。 */
-.hero-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  min-height: 160px;
-  max-height: 200px;
-  padding: 28px 32px;
-  color: #fff;
-  border: 0;
-  background:
-    radial-gradient(560px 240px at 88% 6%, rgba(109, 92, 246, 0.5), transparent 64%),
-    radial-gradient(460px 220px at 4% 96%, rgba(15, 157, 138, 0.32), transparent 68%),
-    linear-gradient(118deg, #14161c 0%, #1c1b31 54%, #102a2e 100%);
-  box-shadow:
-    0 18px 44px rgba(16, 24, 40, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-}
-
-/* 右上角一道极淡的斜向高光，给深色块一点体积感 */
-.hero-card::after {
-  content: '';
-  position: absolute;
-  top: -60%;
-  right: -10%;
-  width: 46%;
-  height: 220%;
-  background: linear-gradient(100deg, transparent 42%, rgba(255, 255, 255, 0.07) 50%, transparent 58%);
-  transform: rotate(12deg);
-  pointer-events: none;
-}
-
-.hero-card > * {
-  position: relative;
-  z-index: 1;
-}
-
-.hero-card:hover {
-  transform: none;
-  border-color: transparent;
-  box-shadow:
-    0 18px 44px rgba(16, 24, 40, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-
-/* 深墨底上的主按钮反色：白底 + 靛蓝字。必须显式清掉全局渐变，
-   否则会变成「靛蓝渐变底 + 靛蓝字」，对比度直接不合格。 */
-.hero-card .el-button--primary:not(.is-plain):not(.is-text):not(.is-link) {
-  --el-button-bg-color: #ffffff;
-  --el-button-border-color: #ffffff;
-  --el-button-hover-bg-color: #f4f4ff;
-  --el-button-hover-border-color: #f4f4ff;
-  --el-button-active-bg-color: #e9e9f9;
-  --el-button-active-border-color: #e9e9f9;
-  border-color: transparent;
-  background-image: none;
-  color: #14419c;
-  box-shadow: 0 8px 20px rgba(8, 12, 24, 0.28);
-}
-
-.hero-card .el-button--primary:not(.is-plain):not(.is-text):not(.is-link):hover {
-  background-image: none;
-  box-shadow: 0 12px 26px rgba(8, 12, 24, 0.34);
-}
-
+/* 局部深墨强调卡 */
 .bento-card--gradient {
-  /* 强调卡：与 Hero 同一套深墨＋极光，别处复用不会突兀 */
-  color: #fff;
-  border-color: transparent;
+  color: #f8fafc;
+  border-color: rgba(148, 163, 184, 0.18);
   background:
-    radial-gradient(520px 220px at 90% 4%, rgba(109, 92, 246, 0.46), transparent 66%),
-    linear-gradient(120deg, #14161c 0%, #1b1b2e 56%, #102a2e 100%);
-  box-shadow:
-    0 18px 44px rgba(16, 24, 40, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    radial-gradient(520px 220px at 90% 4%, rgba(25, 81, 195, 0.36), transparent 66%),
+    radial-gradient(420px 200px at 6% 96%, rgba(13, 148, 136, 0.22), transparent 68%),
+    linear-gradient(125deg, #0f172a 0%, #162033 58%, #0f242c 100%);
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.18);
 }
 
 .bento-card--soft {
-  background: linear-gradient(150deg, #f2f2fe 0%, #eef8f6 100%);
-  border-color: #baccf0;
+  background: linear-gradient(150deg, #f3f6ff 0%, #eefaf8 100%);
+  border-color: #c5d6fb;
 }
 
-/* 图标：卡片悬停时独立 scale + 变色 */
+/* 图标容器 */
 .bento-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
-  flex: 0 0 42px;
-  border-radius: 12px;
-  background: linear-gradient(150deg, #e9efff 0%, #e9f7f4 100%);
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 11px;
+  background: linear-gradient(145deg, #eaf0ff 0%, #e6f7f5 100%);
   color: var(--bento-accent);
-  box-shadow: inset 0 0 0 1px rgba(25, 81, 195, 0.1);
-  transition:
-    transform 260ms var(--bento-ease),
-    background-color 260ms var(--bento-ease),
-    color 260ms var(--bento-ease),
-    box-shadow 260ms var(--bento-ease);
+  box-shadow: inset 0 0 0 1px rgba(25, 81, 195, 0.12);
+  transition: transform 220ms var(--bento-ease), box-shadow 220ms var(--bento-ease);
 }
 
 .bento-card:hover .bento-icon {
-  background: linear-gradient(150deg, #e6e6ff 0%, #dff3ef 100%);
-  color: var(--bento-accent);
-  box-shadow:
-    inset 0 0 0 1px rgba(25, 81, 195, 0.18),
-    0 6px 14px rgba(25, 81, 195, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(25, 81, 195, 0.22), 0 4px 12px rgba(25, 81, 195, 0.14);
 }
 
 .bento-icon svg {
-  width: 21px;
-  height: 21px;
+  width: 20px;
+  height: 20px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.8;
@@ -212,96 +123,49 @@
 /* 文本层级 */
 .bento-eyebrow {
   margin: 0 0 6px;
-  font-size: 13.5px;
+  font-family: var(--cf-font-mono);
+  font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   color: var(--bento-mute);
 }
 
 .bento-title {
   margin: 0;
-  font-size: 21px;
-  font-weight: 650;
+  font-size: 19px;
+  font-weight: 680;
   line-height: 1.3;
+  letter-spacing: -0.015em;
   color: var(--bento-text);
 }
 
 .bento-sub {
   margin: 6px 0 0;
-  font-size: 15px;
-  line-height: 1.65;
+  font-size: 14px;
+  line-height: 1.6;
   color: var(--bento-sub);
   max-width: 68ch;
 }
 
 .bento-stat {
-  margin-top: 10px;
-  font-size: 34px;
-  font-weight: 680;
+  margin-top: 8px;
+  font-size: 32px;
+  font-weight: 700;
   line-height: 1.1;
+  letter-spacing: -0.02em;
   color: var(--bento-text);
   font-variant-numeric: tabular-nums;
 }
 
 .bento-stat small {
   margin-left: 4px;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
   color: var(--bento-mute);
 }
 
-/* 卡片内的 Element Plus 组件统一圆角/聚焦环 */
-.bento-card .el-input__wrapper,
-.bento-card .el-select__wrapper,
-.bento-card .el-input-number .el-input__wrapper {
-  border-radius: var(--bento-radius-sm);
-  background: #f7f8fa;
-  box-shadow: 0 0 0 1px var(--bento-border-strong) inset;
-  transition: box-shadow 220ms var(--bento-ease), background-color 220ms var(--bento-ease);
-}
-
-.bento-card .el-input__wrapper.is-focus,
-.bento-card .el-select__wrapper.is-focused,
-.bento-card .el-input-number .el-input__wrapper.is-focus {
-  background: #ffffff;
-  box-shadow:
-    0 0 0 1px #1951c3 inset,
-    0 0 0 4px rgba(25, 81, 195, 0.14);
-}
-
-.bento-card .el-button {
-  border-radius: var(--bento-radius-sm);
-  font-weight: 500;
-  transition: transform 180ms var(--bento-ease), box-shadow 180ms var(--bento-ease),
-    background-color 180ms var(--bento-ease);
-}
-
-.bento-card .el-button:active {
-  transform: scale(0.97);
-}
-
-/* 主按钮走科技渐变：品牌靛蓝 → 数据青，配同色系发光（不再残留旧紫光） */
-.bento-card .el-button--primary:not(.is-plain):not(.is-text):not(.is-link) {
-  --el-button-bg-color: transparent;
-  --el-button-hover-bg-color: transparent;
-  --el-button-active-bg-color: transparent;
-  border-color: transparent;
-  background-image: var(--tech-gradient, linear-gradient(135deg, #1951c3 0%, #2b7ae0 50%, #00c2ff 100%));
-  color: #fff;
-  box-shadow:
-    0 6px 16px rgba(25, 81, 195, 0.30),
-    0 0 18px -8px rgba(0, 194, 255, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22);
-}
-
-.bento-card .el-button--primary:not(.is-plain):not(.is-text):not(.is-link):hover {
-  background-image: linear-gradient(135deg, #2b6ee0 0%, #2b8ae8 50%, #22d0ff 100%);
-  box-shadow:
-    0 10px 24px rgba(25, 81, 195, 0.38),
-    0 0 24px -8px rgba(0, 194, 255, 0.55);
-}
-
-/* 避免 Bento 卡片里再套一张有边框/阴影的 Element 卡 */
+/* 避免 Bento 卡内再套有边框/阴影的 Element Card */
 .bento-card .el-card {
   border: 0 !important;
   border-radius: 0 !important;
@@ -314,36 +178,36 @@
   box-shadow: none;
 }
 
-/* 表格/描述列表在卡片里保持轻量 */
 .bento-card .el-table {
-  --el-table-border-color: var(--bento-border);
   border-radius: var(--bento-radius-sm);
   overflow: hidden;
 }
 
-/* 统一数据密度：表头退后、行内容前进，数字保持稳定的视觉节奏。 */
 .bento-card .el-table th.el-table__cell {
-  height: 46px;
-  color: #52617b;
-  background: #f5f8ff !important;
-  font-size: 13.5px;
-  letter-spacing: 0.015em;
+  height: 44px;
+  color: #475569;
+  background: #f6f8fc !important;
+  font-size: 13px;
 }
 
 .bento-card .el-table td.el-table__cell {
-  height: 52px;
-  font-size: 15px;
+  height: 48px;
+  font-size: 14.5px;
 }
 
-.bento-card .el-table tr {
-  transition: background-color 160ms ease;
+.card-head,
+.head-row,
+.stat-top {
+  min-height: 30px;
 }
 
-.bento-card .el-table tr:hover > td.el-table__cell {
-  background: rgba(219, 234, 254, 0.42) !important;
+.card-head > .card-title,
+.head-row > .card-title {
+  font-size: 17px;
+  letter-spacing: -0.01em;
 }
 
-/* 响应式：平板 2 列，手机 1 列；跨列/跨行在窄屏全部还原 */
+/* 响应式：平板 2 列，手机 1 列 */
 @media (max-width: 1180px) {
   .bento-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -355,10 +219,10 @@
   }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 720px) {
   .bento-grid {
     grid-template-columns: 1fr;
-    gap: 16px;
+    gap: 14px;
   }
 
   .bento-span-2,
@@ -371,35 +235,23 @@
 
   .bento-card {
     padding: 18px;
-    border-radius: 16px;
-  }
-
-  .bento-card:hover {
-    transform: translateY(-2px);
-  }
-
-  .hero-card {
-    min-height: 0;
-    max-height: none;
-    padding: 18px;
+    border-radius: 14px;
   }
 }
 
 @media (min-width: 1600px) {
   .bento-grid {
-    gap: 22px;
+    gap: 20px;
   }
 
   .bento-card {
-    padding: 28px;
+    padding: 26px;
   }
 }
 
-/* 动效尊重系统设置 */
 @media (prefers-reduced-motion: reduce) {
   .bento-card,
-  .bento-icon,
-  .bento-card .el-button {
+  .bento-icon {
     transition: none;
   }
 

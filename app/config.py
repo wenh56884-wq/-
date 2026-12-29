@@ -51,16 +51,8 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 120
 
     # --- 本地演示账号 ---
-    # 仅用于本地/答辩演示账号的初始口令；公网演示另用 public_demo_password。
+    # 仅用于本地/答辩演示账号的初始口令。
     demo_password: str = ""
-
-    # --- 临时公网演示登录隔离 ---
-    # 开启后只允许明确列出的合成演示账号，并要求共享演示口令。
-    public_demo_mode: bool = False
-    public_demo_password: str = ""
-    public_demo_accounts: str = ""
-    # 显式允许短演示口令（如 123456h）；默认仍要求 24+ 字符。
-    public_demo_allow_weak_password: bool = False
 
     # --- 智能体商业化 ---
     # 每用户每日问答配额（0 = 不限量）。按 audit_log 里 agent.chat 实数计数。
@@ -87,11 +79,6 @@ class Settings(BaseSettings):
     def duckdb_path_obj(self) -> Path:
         """返回 DuckDB 路径的 Path 对象。"""
         return Path(self.duckdb_path)
-
-    @property
-    def mysql_dsn(self) -> str:
-        """返回 PyMySQL 连接所需的 dsn 片段（不暴露密码）。"""
-        return f"mysql://{self.mysql_user}@{self.mysql_host}:{self.mysql_port}/{self.mysql_db}"
 
     @property
     def frontend_dist_obj(self) -> Path | None:

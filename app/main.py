@@ -115,7 +115,7 @@ def _run_chat(ctx: ToolContext, body: ChatIn) -> dict:
         logger.exception("agent graph import failed")
         audit_event(
             tenant_id=ctx.tenant_id, actor_type=ctx.actor_type,
-            actor_id=ctx.student_id or ctx.teacher_id or 0,
+            actor_id=ctx.student_id or ctx.teacher_id or ctx.enterprise_id or 0,
             action="api.chat.unavailable", target="", detail={"stage": "import"},
         )
         return {"answer": "智能体编排尚未启用，暂无法回答该问题。"
@@ -130,7 +130,7 @@ def _run_chat(ctx: ToolContext, body: ChatIn) -> dict:
         logger.exception("chat pipeline failed")
         audit_event(
             tenant_id=ctx.tenant_id, actor_type=ctx.actor_type,
-            actor_id=ctx.student_id or ctx.teacher_id or 0,
+            actor_id=ctx.student_id or ctx.teacher_id or ctx.enterprise_id or 0,
             action="api.chat.failed", target="", detail={"stage": "pipeline"},
         )
         return {"answer": "智能体处理失败，已降级为安全话术（不提供任何未经核对的数值）。",
@@ -145,6 +145,49 @@ _NON_AUDIT_PREFIXES = (
     "/redoc",
     "/openapi.json",
 )
+
+# 前端静态页面路径白名单：提取自 web/src/router/index.js（子路由拼全路径，含 redirect 路径，
+# 排除 :pathMatch 通配）。仅这些路径允许无 token 的 HTML 深链直接返回 index.html；
+# 动态参数页、通配兜底页、API 与静态资源一律走原有路由鉴权与 404/静态回退。
+_SPA_PAGE_PATHS = frozenset({
+    "/",
+    "/login",
+    "/assistant",
+    "/teacher",
+    "/teacher/students",
+    "/teacher/grades",
+    "/teacher/career",
+    "/teacher/campus",
+    "/teacher/opportunity",
+    "/teacher/jobs",
+    "/teacher/exams",
+    "/teacher/approvals",
+    "/teacher/kg",
+    "/teacher/innovation",
+    "/teacher/assistant",
+    "/teacher/agent-quality",
+    "/student",
+    "/student/academic",
+    "/student/grades",
+    "/student/forecast",
+    "/student/elective",
+    "/student/opportunity",
+    "/student/jobs",
+    "/student/exams",
+    "/student/plan",
+    "/student/career",
+    "/student/assessment",
+    "/student/interview",
+    "/student/lab",
+    "/student/kg",
+    "/student/campus",
+    "/student/assistant",
+    "/student/innovation",
+    "/enterprise",
+    "/enterprise/jobs",
+    "/enterprise/talent",
+    "/enterprise/candidate",
+})
 
 
 def _should_persist_db_audit(request: Request, status_code: int) -> bool:
@@ -217,8 +260,10 @@ def create_app() -> FastAPI:
                 claims = decode_token(header.split(" ", 1)[1].strip())
                 tenant_id = int(claims.get("tenant_id") or 0)
                 actor_type = str(claims.get("role") or "anonymous")
+                # 企业端 token 只带 enterprise_id：缺兜底会把失败审计的 actor_id 记成 0
                 actor_id = int(claims.get("student_id")
-                               or claims.get("teacher_id") or 0)
+                               or claims.get("teacher_id")
+                               or claims.get("enterprise_id") or 0)
             except Exception:  # token 无效：按匿名留痕，由依赖层决定 401
                 tenant_id, actor_type, actor_id = 0, "invalid-token", 0
         status_code = 500
@@ -252,8 +297,10 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(HTTPException)
     async def _http_handler(request: Request, exc: HTTPException):
+        # 原样透出 exc.headers：401 的 WWW-Authenticate: Bearer 等协议头不能被自定义处理器吞掉
         return JSONResponse(status_code=exc.status_code,
-                            content={"detail": exc.detail})
+                            content={"detail": exc.detail},
+                            headers=exc.headers)
 
     @app.exception_handler(Exception)
     async def _server_handler(request: Request, exc: Exception):
@@ -301,7 +348,7 @@ def create_app() -> FastAPI:
         if role not in (ROLE_TEACHER, ROLE_STUDENT, ROLE_ENTERPRISE):
             raise HTTPException(status_code=422,
                                 detail="role 只能是 teacher、student 或 enterprise")
-        identity = authenticate(role, body.account, body.password, body.tenant_id)
+        identity = authenticate(role, body.account, body.password)
         if identity is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                                 detail="账号或口令错误")
@@ -352,6 +399,16 @@ def create_app() -> FastAPI:
     # --- 静态托管（P10-3）：构建产物存在才挂，已注册路由与 /api 不受影响 ---
     dist = get_settings().frontend_dist_obj
     if dist is not None:
+        @app.middleware("http")
+        async def spa_html_deep_link(request: Request, call_next):
+            """仅已知前端页面路径直达返回 index.html；其余路径走原 404/鉴权/静态回退。"""
+            if (request.method in ("GET", "HEAD")
+                    and "text/html" in request.headers.get("accept", "").lower()
+                    and not request.headers.get("authorization")
+                    and request.url.path in _SPA_PAGE_PATHS):
+                return FileResponse(dist / "index.html")
+            return await call_next(request)
+
         app.mount("/", StaticFiles(directory=str(dist), html=True), name="frontend")
 
         @app.exception_handler(StarsHTTPException)
@@ -359,7 +416,8 @@ def create_app() -> FastAPI:
             """未命中的前端路由（如 /teacher）回落到 index.html，交给 Vue Router 接管。"""
             if exc.status_code == 404 and not request.url.path.startswith("/api"):
                 return FileResponse(dist / "index.html")
-            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
+                                headers=exc.headers)
 
     return app
 

@@ -1,19 +1,13 @@
-/* 启航双端共享的可读性与交互基线：提高正文、导航和数据控件字号。 */
-/* 保留现有靛蓝视觉系统，只调整字阶、触控尺寸和窄屏排版。 */
-/* 页面级局部样式仍可定义标题层级，避免改变业务内容结构。 */
+/* web/src/styles/readability.css
+   职责：全站可读性与触控交互基线——字阶、最小触控尺寸、窄屏表单与表格横滚防护。 */
 
 :root {
-  --el-font-size-extra-large: 24px;
-  --el-font-size-large: 20px;
-  --el-font-size-medium: 17px;
-  --el-font-size-base: 16px;
-  --el-font-size-small: 15px;
-  --el-font-size-extra-small: 14px;
-}
-
-body {
-  font-size: 16px;
-  line-height: 1.65;
+  --el-font-size-extra-large: 22px;
+  --el-font-size-large: 18px;
+  --el-font-size-medium: 16px;
+  --el-font-size-base: 15px;
+  --el-font-size-small: 14px;
+  --el-font-size-extra-small: 13px;
 }
 
 button,
@@ -23,7 +17,6 @@ textarea {
   font: inherit;
 }
 
-/* Element Plus 在紧凑视图里的默认文字偏细小，集中提高易读性。 */
 .el-button,
 .el-input__inner,
 .el-textarea__inner,
@@ -38,7 +31,7 @@ textarea {
 .el-dropdown-menu__item,
 .el-menu-item,
 .el-sub-menu__title {
-  font-size: 15px !important;
+  font-size: 14.5px;
 }
 
 .el-input__wrapper,
@@ -47,248 +40,64 @@ textarea {
   min-height: 40px;
 }
 
-.el-table {
-  font-size: 15px;
-  line-height: 1.6;
-}
-
-.el-table th.el-table__cell {
-  font-size: 14px !important;
-}
-
-.el-tag {
-  min-height: 26px;
-  padding-inline: 10px;
-  font-size: 14px !important;
-  line-height: 1.45;
+.el-button {
+  padding-inline: 16px;
 }
 
 .el-button--small,
 .el-input--small,
 .el-select--small,
 .el-tag--small {
-  --el-font-size-base: 14px;
+  --el-font-size-base: 13.5px;
 }
 
-/* 共享壳层：导航和页面标题更容易扫读，提示文字仍维持次级层次。 */
-.side-item,
-.drawer-item {
-  min-height: 44px;
-  font-size: 15px !important;
-}
-
-.page-title {
-  font-size: 20px !important;
-  line-height: 1.35;
-}
-
-.page-sub {
-  font-size: 14px !important;
-  line-height: 1.55;
-}
-
-.brand-sub,
-.side-hint,
-.drawer-hint {
-  font-size: 13px !important;
-}
-
-/* 键盘焦点清晰可见；减少动态效果偏好的用户不承受转场动画。 */
-:focus-visible {
-  outline-width: 3px;
-}
-
-@media (max-width: 767px) {
-  body {
-    font-size: 16px;
-  }
-
-  .el-button,
-  .el-input__inner,
-  .el-textarea__inner,
-  .el-select__placeholder,
-  .el-select__selected-item,
-  .el-form-item__label {
-    font-size: 16px !important;
-  }
-
-  .el-button,
-  .el-input__wrapper,
-  .el-select__wrapper {
-    min-height: 44px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    scroll-behavior: auto !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
-}
-
-/* ---------- Premium dashboard polish ----------
-   这一层只做全站视觉收口，不改变任何业务结构或数据逻辑。 */
-:root {
-  --qh-focus-ring: 0 0 0 3px rgba(25, 81, 195, 0.16);
-  --qh-panel-glass: #ffffff;
-  /* 中性阴影：原来的 0 14px 36px 蓝色投影会在白卡下晕出一圈蓝雾，
-     整页看起来“发灰发脏”，也是卡片边界读不清的原因。 */
-  --qh-panel-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.03);
-  --qh-panel-shadow-hover: 0 6px 18px -8px rgba(16, 24, 40, 0.14);
-}
-
-html {
-  scroll-behavior: smooth;
-}
-
-body {
-  text-rendering: optimizeLegibility;
-  background-color: #f5f6f8;
-}
-
-/* 原来这里还有一层 fixed 的蓝/青径向光斑，叠在 body 本身的光晕上，
-   形成与卡片边界无关的色带。工作区背景只保留单一中性底。 */
-body::before {
-  content: none;
-}
-
-/* Element Plus 卡片与项目 Bento 卡片使用同一层级。 */
-.el-card:not(.is-always-shadow),
-.filter-bar,
-.list-card,
-.chart-card {
-  border-color: #e7eaf1 !important;
-  border-radius: 12px !important;
-  box-shadow: var(--qh-panel-shadow);
-}
-
-.el-card:not(.is-always-shadow):hover,
-.filter-bar:hover,
-.list-card:hover,
-.chart-card:hover {
-  border-color: #d8dde8 !important;
-  box-shadow: var(--qh-panel-shadow-hover);
-}
-
-.el-card__header {
-  min-height: 52px;
-  padding: 14px 20px;
-  background: #ffffff;
-  border-bottom: 1px solid #eef1f6;
-}
-
-.el-card__body {
-  padding: 20px;
-}
-
-.el-form-item__label {
-  color: #46546b;
-  font-weight: 600;
-}
-
-.el-input__wrapper,
-.el-select__wrapper,
-.el-textarea__inner {
-  min-height: 44px;
-  border: 1px solid transparent;
-  background: rgba(241, 245, 249, 0.86);
-  box-shadow: 0 0 0 1px rgba(203, 213, 225, 0.72) inset;
-}
-
-.el-input__wrapper:hover,
-.el-select__wrapper:hover,
-.el-textarea__inner:hover {
-  background: #ffffff;
-  box-shadow: 0 0 0 1px rgba(147, 170, 220, 0.9) inset;
-}
-
-.el-input__wrapper.is-focus,
-.el-select__wrapper.is-focused,
-.el-textarea__inner:focus {
-  box-shadow: 0 0 0 1px #1e40af inset, var(--qh-focus-ring) !important;
-}
-
-.el-button {
-  min-height: 42px;
-  padding-inline: 16px;
-  letter-spacing: 0.01em;
-}
-
-/* 主按钮的渐变与紫光阴影已收回 styles.css 的单一实底口径，这里不再重复定义，
-   只补一个高度与内距，保证工具栏里的按钮齐平。 */
-.el-button--primary:not(.is-plain):not(.is-text):not(.is-link) {
-  background-image: none;
-}
-
-.el-button:focus-visible,
-.el-input__wrapper:focus-within,
-.el-select__wrapper:focus-within {
-  outline: none;
-  box-shadow: var(--qh-focus-ring), 0 0 0 1px #1e40af inset !important;
+.el-button--small {
+  min-height: 32px;
+  padding-inline: 12px;
 }
 
 .el-tag {
-  border-radius: 999px;
-  font-weight: 600;
+  min-height: 24px;
+  padding-inline: 10px;
+  font-size: 13px;
+  line-height: 1.45;
 }
 
-.el-tag--success.el-tag--light {
-  color: #087f73;
-  background: #e8f8f4;
-  border-color: #b9e7dd;
-}
-
-.el-tag--warning.el-tag--light {
-  color: #9a5b00;
-  background: #fff7e6;
-  border-color: #f7d79b;
-}
-
-.el-tag--danger.el-tag--light {
-  color: #b42318;
-  background: #fff0ef;
-  border-color: #f5c5c1;
-}
-
-/* 筛选区和区块标题统一为“标题 + 辅助说明 + 操作”的产品化排版。 */
-.filter-bar .el-card__body,
-.list-card .el-card__body {
-  padding: 22px;
-}
-
-.card-head,
-.head-row,
-.stat-top {
-  min-height: 30px;
-}
-
-.card-head > .card-title,
-.head-row > .card-title {
-  font-size: 17px;
-  letter-spacing: -0.01em;
-}
-
-.muted,
-.empty-note,
-.missing {
-  color: #64748b;
+.el-table {
+  font-size: 14.5px;
+  line-height: 1.6;
 }
 
 .el-pagination {
-  --el-pagination-button-height: 38px;
-  --el-pagination-button-width: 38px;
+  --el-pagination-button-height: 36px;
+  --el-pagination-button-width: 36px;
 }
 
 .el-pagination button,
 .el-pagination .el-pager li {
   border-radius: 9px;
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
+/* 共享壳层导航项 */
+.side-item,
+.drawer-item {
+  min-height: 42px;
+}
+
+@media (max-width: 1023px) {
+  .el-button--small,
+  .el-button--mini {
+    min-height: 34px;
+  }
+
+  .el-button--small.is-circle,
+  .el-button--mini.is-circle {
+    min-width: 34px;
+  }
+}
+
+/* 移动端适配 */
 @media (max-width: 767px) {
   .page {
     padding: 14px;
@@ -301,12 +110,59 @@ body::before {
     padding: 16px;
   }
 
-  .el-button {
-    min-height: 46px;
+  .el-button,
+  .el-input__wrapper,
+  .el-select__wrapper {
+    min-height: 44px;
   }
 
-  /* 表格自身保持容器宽度，列宽超出时由 Element Plus 的内部滚动条承接；
-     给 .el-table 设 min-width 会把整张卡片撑出屏幕（390px 视口实测 713px）。 */
+  .el-button--small {
+    min-height: 36px;
+  }
+
+  .el-input__inner,
+  .el-textarea__inner,
+  .el-select__placeholder,
+  .el-select__selected-item,
+  .el-form-item__label {
+    font-size: 15.5px;
+  }
+
+  /* 筛选表单移动端全宽堆叠 */
+  .filter-bar .el-form--inline .el-form-item,
+  .filter-card .el-form--inline .el-form-item {
+    display: flex;
+    width: 100%;
+    margin-right: 0;
+  }
+
+  .filter-bar .el-form-item__content,
+  .filter-card .el-form-item__content {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .filter-bar .el-input,
+  .filter-bar .el-select,
+  .filter-bar .el-input-number,
+  .filter-card .el-input,
+  .filter-card .el-select {
+    width: 100% !important;
+  }
+
+  .filter-bar .filter-actions {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .trust-bar .el-alert__title {
+    white-space: normal;
+    line-height: 1.55;
+  }
+
   .el-table {
     width: 100%;
     max-width: 100%;

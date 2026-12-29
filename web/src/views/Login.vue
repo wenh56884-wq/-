@@ -1,5 +1,5 @@
 <template>
-  <div class="login-shell" :class="{ 'is-leaving': leaving }">
+  <div class="login-shell" :class="[{ 'is-leaving': leaving }, `tone-${form.role}`]">
     <!-- 左：两江启航叙事场景 -->
     <section class="login-hero" aria-label="重庆财经学院启航系统介绍">
       <LoginScene />
@@ -8,190 +8,200 @@
         <header class="brand-lockup">
           <span class="brand-mark">启</span>
           <div class="brand-lockup__text">
-            <span class="brand-name">启航</span>
-            <span class="brand-school">重庆财经学院 · 生涯与岗位匹配</span>
+            <span class="brand-name">启航 · Qihang</span>
+            <span class="brand-school">重庆财经学院 · 生涯与岗位匹配系统</span>
           </div>
         </header>
 
         <div class="hero-copy">
+          <div class="hero-kicker">
+            <span class="kicker-dot" aria-hidden="true" />
+            <span>DETERMINISTIC ENGINE · MULTI-AGENT</span>
+          </div>
           <h1 class="hero-title">把山城的起伏，<br />走成你的上升曲线。</h1>
           <p class="hero-sub">
-            教师看见班级的下一步，学生看见自己的下一站。
-            所有数字由确定性引擎算出，AI 只负责把结论说清楚。
+            教师看见班级的下一步，学生看见自己的下一站，企业看见学校授权的匹配人才。
+            所有数值由确定性引擎算出，AI 只负责把结论说清楚。
           </p>
 
           <div class="hero-actions">
             <button class="enter-btn" type="button" @click="focusLogin">
-              开始使用
+              开始登录
               <svg class="enter-arw" viewBox="0 0 12 10" fill="none" aria-hidden="true">
                 <path
                   d="M0.8 5h10M7.1 1.4 10.9 5l-3.8 3.6"
                   stroke="currentColor"
-                  stroke-width="1.35"
+                  stroke-width="1.4"
                   stroke-linecap="round"
                   stroke-linejoin="round"
                 />
               </svg>
             </button>
             <a
-              class="teacher-link"
+              class="role-shortcut"
               href="/login?role=teacher"
               @click.prevent="goRole('teacher')"
             >
-              辅导员入口 →
+              教师入口
+            </a>
+            <a
+              class="role-shortcut"
+              href="/login?role=enterprise"
+              @click.prevent="goRole('enterprise')"
+            >
+              企业入口
             </a>
           </div>
 
-          <div class="hero-tags" aria-label="系统特性">
-            <span>确定性引擎</span>
-            <span>多智能体</span>
-            <span>多租户隔离</span>
+          <div class="hero-pillars" aria-label="系统特性">
+            <div class="pillar-item">
+              <b>确定性引擎</b>
+              <span>分数与排名可追溯复算</span>
+            </div>
+            <div class="pillar-item">
+              <b>多智能体协同</b>
+              <span>Critic 回查严守数字边界</span>
+            </div>
+            <div class="pillar-item">
+              <b>数据层隔离</b>
+              <span>三端权限由登录态注入</span>
+            </div>
           </div>
         </div>
 
         <footer class="hero-foot">
           <span>重庆财经学院 · 启航</span>
-          <span>学业预警 / 岗位匹配 / 生涯规划</span>
+          <span>学业预警 · 岗位匹配 · 校企协同</span>
         </footer>
       </div>
     </section>
 
-    <!-- 右：登录控制台 -->
+    <!-- 右：精密航图登录控制台 -->
     <section ref="formPanelRef" class="login-panel" aria-label="登录">
       <div class="login-card">
         <div class="panel-head">
           <div>
-            <h2 class="panel-title">登录启航</h2>
-            <p class="panel-sub">选择身份，进入你的工作台</p>
+            <p class="panel-eyebrow">WORKSPACE ACCESS</p>
+            <h2 class="panel-title">进入启航工作台</h2>
+            <p class="panel-sub">选择你的身份视图，使用对应账号登录</p>
           </div>
-          <span class="panel-badge"><i />安全登录</span>
+          <span class="panel-badge"><i />JWT 鉴权</span>
+        </div>
+
+        <!-- 触感角色切换卡 -->
+        <div class="role-cards" role="radiogroup" aria-label="登录身份">
+          <button
+            v-for="item in ROLE_OPTIONS"
+            :key="item.value"
+            type="button"
+            class="role-card"
+            :class="{ 'is-active': form.role === item.value }"
+            role="radio"
+            :aria-checked="form.role === item.value"
+            @click="selectRole(item.value)"
+          >
+            <span class="role-card__tag">{{ item.badge }}</span>
+            <strong class="role-card__name">{{ item.label }}</strong>
+            <span class="role-card__desc">{{ item.desc }}</span>
+          </button>
         </div>
 
         <el-form label-position="top" class="login-form" @submit.prevent="onLogin">
-          <el-form-item label="身份">
-            <el-radio-group v-model="form.role" class="role-switch">
-              <el-radio-button value="teacher">教师端</el-radio-button>
-              <el-radio-button value="student">学生端</el-radio-button>
-              <el-radio-button value="enterprise">企业端</el-radio-button>
-            </el-radio-group>
-          </el-form-item>
-
-          <el-form-item :label="roleLabel">
+          <el-form-item :label="roleLabel" :error="errors.account">
             <el-input
               ref="accountRef"
               v-model="form.account"
               size="large"
               autocomplete="username"
               :placeholder="accountPlaceholder"
+              @input="errors.account = ''; loginError = ''"
             />
           </el-form-item>
 
-          <el-form-item label="口令">
+          <el-form-item label="口令" :error="errors.password">
             <el-input
               v-model="form.password"
               size="large"
               type="password"
               show-password
               autocomplete="current-password"
-              :placeholder="`演示账号口令：${DEMO_PASSWORD}`"
+              placeholder="请输入登录口令"
+              @input="errors.password = ''; loginError = ''"
               @keyup.enter="onLogin"
             />
           </el-form-item>
 
+          <p v-if="loginError" class="login-error" role="alert">{{ loginError }}</p>
+
           <el-button class="login-btn" :loading="loading" @click="onLogin">
-            进入工作台
+            {{ loading ? '正在验证身份…' : `进入${currentRoleLabel}` }}
           </el-button>
         </el-form>
 
-        <div v-if="!publicDemoMode" class="demo-box">
-          <strong>演示账号（点一下自动填入，统一口令 {{ DEMO_PASSWORD }}）</strong>
-          <button type="button" class="demo-item" @click="fillDemo('teacher', 'T001', DEMO_PASSWORD)">
-            教师：T001 / {{ DEMO_PASSWORD }}
-          </button>
-          <button type="button" class="demo-item" @click="fillDemo('student', 'AI20230001', DEMO_PASSWORD)">
-            学生（大四）：AI20230001 / {{ DEMO_PASSWORD }}
-          </button>
-          <button type="button" class="demo-item" @click="fillDemo('student', 'AI20260001', DEMO_PASSWORD)">
-            学生（大一）：AI20260001 / {{ DEMO_PASSWORD }}
-          </button>
-          <button
-            v-if="demoEnterpriseAccount"
-            type="button"
-            class="demo-item"
-            @click="fillDemo('enterprise', demoEnterpriseAccount, DEMO_PASSWORD)"
-          >
-            企业：{{ demoEnterpriseAccount }} / {{ DEMO_PASSWORD }}
-          </button>
-        </div>
-        <div v-else class="demo-box">
-          <strong>公网临时演示账号</strong>
-          <span>教师：T001</span>
-          <span>学生：AI20260001（大一） · AI20250001（大二）</span>
-          <span>AI20240004（大三） · AI20230001（大四）</span>
-          <span>临时公网共享口令：{{ DEMO_PASSWORD }}</span>
-        </div>
-
         <p class="role-hint">
-          {{ publicDemoMode ? '临时演示仅开放上述模拟账号。' : '辅导员入口：' }}
-          <code v-if="!publicDemoMode">/login?role=teacher</code>
-          <template v-if="!publicDemoMode">（链接直达教师身份，账号与口令照旧）</template>
+          快捷直达：<code>/login?role=teacher</code> · <code>/login?role=enterprise</code>
         </p>
       </div>
 
-      <p class="panel-foot">数据由确定性引擎计算 · 身份由后端登录态注入</p>
+      <p class="panel-foot">本地开发部署模式 · 数据由确定性引擎实时计算</p>
       <p class="login-live" role="status" aria-live="polite">{{ liveMessage }}</p>
     </section>
   </div>
 </template>
 
 <script setup>
-// Login：重庆财经学院「两江启航」登录页。
-// 左侧是 SVG 山水叙事场景 + 品牌航线，右侧是稳定的登录工作台；
-// 不再使用全屏视频/玻璃遮罩，首屏更轻，表单始终可见。
-
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 
-import http, { saveSession } from '../api/http'
+import http, { errorMessage, saveSession } from '../api/http'
 import LoginScene from '../components/brand/LoginScene.vue'
 
-const publicDemoMode = import.meta.env.VITE_PUBLIC_DEMO_MODE === 'true'
-// 本地演示账号统一口令；这是登录页公开的演示凭证，不是生产密钥。
-const DEMO_PASSWORD = import.meta.env.VITE_DEMO_PASSWORD || '123456h'
+const ROLE_OPTIONS = [
+  { value: 'teacher', label: '教师端', badge: '教', desc: '班级预警与画像' },
+  { value: 'student', label: '学生端', badge: '学', desc: '生涯规划与推荐' },
+  { value: 'enterprise', label: '企业端', badge: '企', desc: '岗位与授权找人' }
+]
+
 const form = reactive({
   role: 'teacher',
-  account: 'T001',
-  password: publicDemoMode ? '' : DEMO_PASSWORD
+  account: '',
+  password: ''
 })
+const errors = reactive({ account: '', password: '' })
 const loading = ref(false)
-// 纯视觉状态：成功跳转瞬间整页轻 fade；liveMessage 供屏幕阅读器播报
 const leaving = ref(false)
+const loginError = ref('')
 const liveMessage = ref('')
 const router = useRouter()
 const route = useRoute()
 const accountRef = ref(null)
 const formPanelRef = ref(null)
 
-// URL 带 ?role=teacher|student|enterprise 时跟随链接预选身份
 watch(
   () => route.query.role,
   (val) => {
     if (val === 'teacher' || val === 'student' || val === 'enterprise') form.role = val
+    loginError.value = ''
   },
   { immediate: true }
 )
 
-// 企业演示账号（合成数据，后端造数脚本写入；没有就隐藏该按钮）
-const demoEnterpriseAccount = import.meta.env.VITE_DEMO_ENTERPRISE_ACCOUNT || ''
-
-// 身份文案与账号占位：企业端展示「企业账号」
+const currentRoleLabel = computed(
+  () => ROLE_OPTIONS.find((item) => item.value === form.role)?.label || '工作台'
+)
 const roleLabel = computed(() =>
-  form.role === 'teacher' ? '工号' : form.role === 'enterprise' ? '企业账号' : '学号'
+  form.role === 'teacher' ? '教师工号' : form.role === 'enterprise' ? '企业账号' : '学生学号'
 )
 const accountPlaceholder = computed(() =>
-  form.role === 'teacher' ? '如 T001' : form.role === 'enterprise' ? '如 ENT001' : '如 AI20230001'
+  form.role === 'teacher' ? '请输入教师工号' : form.role === 'enterprise' ? '请输入企业账号' : '请输入学生学号'
 )
+
+function selectRole(role) {
+  form.role = role
+  errors.account = ''
+  loginError.value = ''
+}
 
 function focusLogin() {
   if (window.innerWidth < 900) {
@@ -203,20 +213,10 @@ function focusLogin() {
 }
 
 function goRole(role) {
-  form.role = role
+  selectRole(role)
   focusLogin()
 }
 
-// 演示账号一键填充：省得手输学号时把 8 位写成 7 位
-function fillDemo(role, account, password) {
-  form.role = role
-  form.account = account
-  form.password = password
-}
-
-// 登录页空闲时预取工作台骨架与两个首页 chunk：用户输口令的几秒钟足够把
-// ShellLayout + 首页拉完，登录成功跳转时不用再白屏等网络。只预取确定会用的
-// 三块，图表页（echarts 551KB）不在列——没进那些页面就别下载。
 function prefetchWorkbench() {
   const run = () => {
     import('../layout/ShellLayout.vue')
@@ -230,16 +230,20 @@ function prefetchWorkbench() {
 onMounted(prefetchWorkbench)
 
 async function onLogin() {
-  if (!form.account || !form.password) {
-    liveMessage.value = '请填写账号与口令'
-    ElMessage.warning('请填写账号与口令')
+  if (loading.value) return
+  loginError.value = ''
+  errors.account = form.account.trim() ? '' : `请填写${roleLabel.value}`
+  errors.password = form.password ? '' : '请填写登录口令'
+  if (errors.account || errors.password) {
+    liveMessage.value = errors.account || errors.password
+    ElMessage.warning('请完善账号与口令')
     return
   }
   loading.value = true
   try {
     const { data } = await http.post('/auth/login', {
       role: form.role,
-      account: form.account,
+      account: form.account.trim(),
       password: form.password
     })
     saveSession(data.role, data.access_token, {
@@ -247,12 +251,15 @@ async function onLogin() {
       tenant_id: data.tenant_id,
       enterprise_id: data.enterprise_id
     })
+    form.password = ''
     const target = data.role === 'teacher' ? '/teacher' : data.role === 'enterprise' ? '/enterprise' : '/student'
     liveMessage.value = '登录成功，正在进入工作台'
-    ElMessage.success(`登录成功：${form.role === 'teacher' ? '教师端' : form.role === 'enterprise' ? '企业端' : '学生端'}`)
-    // 跳转不等待动画：fade 与路由切换并行，不阻塞导航
+    ElMessage.success(`登录成功：${currentRoleLabel.value}`)
     leaving.value = true
     router.push(typeof route.query.redirect === 'string' ? route.query.redirect : target)
+  } catch (err) {
+    loginError.value = errorMessage(err, '登录失败，请检查账号与口令后重试')
+    liveMessage.value = loginError.value
   } finally {
     loading.value = false
   }
@@ -262,14 +269,13 @@ async function onLogin() {
 <style scoped>
 .login-shell {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(420px, 0.9fr);
+  grid-template-columns: minmax(0, 1.42fr) minmax(440px, 0.96fr);
   min-height: 100vh;
   min-height: 100svh;
   background: #06171d;
-  transition: opacity 320ms var(--qh-ease);
+  transition: opacity 280ms var(--qh-ease);
 }
 
-/* 登录成功跳转瞬间的轻 fade：与路由切换并行，不阻塞导航 */
 .login-shell.is-leaving {
   opacity: 0;
 }
@@ -291,7 +297,7 @@ async function onLogin() {
   flex-direction: column;
   justify-content: space-between;
   gap: 24px;
-  padding: clamp(28px, 4.6vw, 64px);
+  padding: clamp(28px, 4.4vw, 56px);
   pointer-events: none;
 }
 
@@ -300,77 +306,92 @@ async function onLogin() {
   align-items: center;
   gap: 12px;
   align-self: flex-start;
-  animation: login-rise 0.7s cubic-bezier(0.22, 0.61, 0.36, 1) 0.1s both;
+  animation: login-rise 0.65s cubic-bezier(0.22, 0.61, 0.36, 1) 0.08s both;
 }
 
 .brand-mark {
-  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  flex: 0 0 40px;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
   border-radius: 12px;
-  /* 科技渐变 + 青色光晕：复用全局 token，深色叙事区里的品牌锚点 */
-  background: var(--tech-gradient, linear-gradient(135deg, #1951c3 0%, #2b7ae0 50%, #00c2ff 100%));
+  background: linear-gradient(145deg, #2563eb 0%, #1951c3 55%, #0d9488 120%);
   color: #fff;
-  font-size: 19px;
+  font-size: 20px;
   font-weight: 700;
-  box-shadow:
-    0 8px 22px rgba(25, 81, 195, 0.4),
-    0 0 20px -6px rgba(0, 194, 255, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.42);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.38);
 }
 
 .brand-lockup__text {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 0;
 }
 
 .brand-name {
-  color: #f4fffd;
+  color: #f8fafc;
   font-size: 18px;
   font-weight: 700;
-  line-height: 1.2;
   letter-spacing: 0.02em;
 }
 
 .brand-school {
-  color: rgba(226, 244, 242, 0.62);
-  font-size: 11.5px;
-  line-height: 1.4;
-  letter-spacing: 0.05em;
+  color: rgba(226, 244, 242, 0.68);
+  font-size: 12px;
+  letter-spacing: 0.04em;
 }
 
 .hero-copy {
-  position: relative;
-  z-index: 2;
-  max-width: 620px;
+  max-width: 610px;
   margin-top: auto;
+}
+
+.hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(111, 201, 193, 0.25);
+  background: rgba(6, 23, 29, 0.55);
+  color: #9ceae2;
+  font-family: var(--cf-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  animation: login-rise 0.6s ease 0.16s both;
+}
+
+.kicker-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2dd4bf;
+  box-shadow: 0 0 10px rgba(45, 212, 191, 0.8);
 }
 
 .hero-title {
   margin: 0;
-  color: #f4fffd;
-  font-size: clamp(30px, 3.2vw, 48px);
+  color: #f8fafc;
+  font-size: clamp(30px, 3.1vw, 46px);
   font-weight: 700;
   line-height: 1.18;
   letter-spacing: -0.025em;
   text-wrap: balance;
-  text-shadow: 0 2px 26px rgba(2, 14, 18, 0.32);
-  animation: login-title-in 0.85s cubic-bezier(0.22, 0.61, 0.36, 1) 0.24s both;
+  text-shadow: 0 4px 28px rgba(2, 14, 18, 0.45);
+  animation: login-title-in 0.8s cubic-bezier(0.22, 0.61, 0.36, 1) 0.22s both;
 }
 
 .hero-sub {
   margin: 16px 0 0;
-  max-width: 46ch;
-  color: rgba(226, 244, 242, 0.7);
+  max-width: 48ch;
+  color: rgba(226, 244, 242, 0.76);
   font-size: 15px;
   line-height: 1.75;
-  animation: login-rise 0.7s ease 0.44s both;
+  animation: login-rise 0.65s ease 0.38s both;
 }
 
 .hero-actions {
@@ -380,91 +401,91 @@ async function onLogin() {
   gap: 10px;
   margin-top: 24px;
   pointer-events: auto;
-  animation: login-rise 0.7s ease 0.58s both;
+  animation: login-rise 0.65s ease 0.48s both;
 }
 
 .enter-btn {
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  padding: 12px 20px 12px 24px;
+  padding: 12px 22px 12px 24px;
   border: 0;
   border-radius: 999px;
-  background: #f4fffd;
-  color: #0b2830;
-  font-family: var(--cf-font-sans, inherit);
-  font-size: 15px;
-  font-weight: 600;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: inherit;
+  font-size: 14.5px;
+  font-weight: 650;
   cursor: pointer;
-  box-shadow: 0 12px 30px rgba(2, 14, 18, 0.3);
-  transition:
-    transform 240ms var(--qh-ease),
-    box-shadow 240ms var(--qh-ease),
-    background-color 240ms var(--qh-ease);
+  box-shadow: 0 12px 28px rgba(2, 14, 18, 0.36);
+  transition: transform 200ms var(--qh-ease), box-shadow 200ms var(--qh-ease), background-color 200ms ease;
 }
 
 .enter-btn:hover {
-  background: #fff;
+  background: #ffffff;
   transform: translateY(-1px);
-  box-shadow: 0 16px 38px rgba(2, 14, 18, 0.36);
-}
-
-.enter-btn:active {
-  transform: translateY(0) scale(0.98);
+  box-shadow: 0 16px 36px rgba(2, 14, 18, 0.44);
 }
 
 .enter-arw {
   width: 13px;
   height: 11px;
-  display: block;
-  transition: transform 240ms var(--qh-ease);
+  transition: transform 200ms var(--qh-ease);
 }
 
 .enter-btn:hover .enter-arw {
   transform: translateX(3px);
 }
 
-.teacher-link {
+.role-shortcut {
   display: inline-flex;
   align-items: center;
   padding: 10px 16px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.06);
-  color: #eaf8f4;
-  font-size: 13.5px;
+  color: #e2f4f2;
+  font-size: 13px;
   font-weight: 550;
   text-decoration: none;
-  transition:
-    border-color 200ms var(--qh-ease),
-    background-color 200ms var(--qh-ease),
-    color 200ms var(--qh-ease);
+  transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease;
 }
 
-.teacher-link:hover {
-  border-color: rgba(216, 180, 90, 0.62);
-  background: rgba(216, 180, 90, 0.12);
-  color: #f1d58f;
+.role-shortcut:hover {
+  border-color: rgba(241, 213, 143, 0.65);
+  background: rgba(216, 180, 90, 0.14);
+  color: #f8e5b4;
 }
 
-.hero-tags {
+.hero-pillars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 26px;
+  animation: login-rise 0.65s ease 0.58s both;
+}
+
+.pillar-item {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 22px;
-  animation: login-rise 0.7s ease 0.7s both;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(6, 23, 29, 0.52);
+  backdrop-filter: blur(8px);
 }
 
-.hero-tags span {
-  padding: 5px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.05);
-  color: rgba(236, 248, 244, 0.66);
-  font-family: var(--cf-font-mono);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
+.pillar-item b {
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.pillar-item span {
+  color: rgba(226, 244, 242, 0.64);
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 
 .hero-foot {
@@ -473,55 +494,50 @@ async function onLogin() {
   justify-content: space-between;
   gap: 16px;
   padding-top: 14px;
-  border-top: 1px solid rgba(255, 255, 255, 0.09);
-  color: rgba(226, 244, 242, 0.42);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(226, 244, 242, 0.48);
   font-family: var(--cf-font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.06em;
-  animation: login-rise 0.8s ease 0.82s both;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  animation: login-rise 0.7s ease 0.68s both;
 }
 
-/* ---------- 右侧登录工作台 ---------- */
+/* ---------- 右侧控制台 ---------- */
 .login-panel {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 18px;
+  gap: 16px;
   min-height: 100vh;
   min-height: 100svh;
-  padding: 48px 40px;
+  padding: 40px 36px;
   background:
-    radial-gradient(520px 300px at 100% 0%, rgba(111, 201, 193, 0.1), transparent 64%),
-    linear-gradient(180deg, #f7fafa 0%, #f1f5f5 100%);
-  border-left: 1px solid rgba(216, 180, 90, 0.16);
+    radial-gradient(520px 320px at 100% 0%, rgba(25, 81, 195, 0.07), transparent 64%),
+    linear-gradient(180deg, #f5f7fb 0%, #edf1f7 100%);
+  border-left: 1px solid rgba(203, 213, 225, 0.6);
 }
 
 .login-card {
   position: relative;
-  width: min(420px, 100%);
-  padding: 30px 32px 26px;
-  border: 1px solid #e1e7e8;
+  width: min(452px, 100%);
+  padding: 28px 30px 24px;
+  border: 1px solid #e2e8f0;
   border-radius: 20px;
   background: #ffffff;
-  /* 浅色卡 + 极淡青蓝发光：不改白底，只把边界提亮 */
-  box-shadow:
-    0 1px 2px rgba(8, 24, 28, 0.04),
-    0 24px 60px rgba(8, 24, 28, 0.1),
-    0 0 28px -14px rgba(0, 194, 255, 0.28);
-  animation: login-card-in 0.75s cubic-bezier(0.22, 0.61, 0.36, 1) 0.32s both;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05), 0 24px 56px -16px rgba(15, 23, 42, 0.14);
+  animation: login-card-in 0.7s cubic-bezier(0.22, 0.61, 0.36, 1) 0.25s both;
 }
 
-/* 卡顶 1px 品牌航线：把左侧场景的线收进表单 */
 .login-card::before {
   content: '';
   position: absolute;
   top: 0;
-  left: 24px;
-  right: 24px;
-  height: 1px;
-  /* 发丝线升级为科技渐变：两端消隐，中段靛蓝→青 */
-  background: linear-gradient(90deg, transparent, rgba(25, 81, 195, 0.55) 32%, rgba(0, 194, 255, 0.8) 52%, rgba(25, 81, 195, 0.55) 72%, transparent);
+  left: 26px;
+  right: 26px;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, #1951c3 35%, #0d9488 65%, transparent);
 }
 
 .panel-head {
@@ -532,30 +548,38 @@ async function onLogin() {
   margin-bottom: 18px;
 }
 
+.panel-eyebrow {
+  margin: 0 0 4px;
+  color: var(--qh-text-mute);
+  font-family: var(--cf-font-mono);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+}
+
 .panel-title {
   margin: 0;
-  color: var(--cf-ink);
-  font-size: 26px;
+  color: var(--qh-text);
+  font-size: 24px;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 1.25;
   letter-spacing: -0.02em;
 }
 
 .panel-sub {
-  margin: 6px 0 0;
-  color: var(--cf-mid);
+  margin: 4px 0 0;
+  color: var(--qh-text-sub);
   font-size: 13px;
-  line-height: 1.5;
 }
 
 .panel-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 5px 10px;
   border-radius: 999px;
-  background: var(--cf-teal-soft);
-  color: #0b7d70;
+  background: var(--qh-teal-soft);
+  color: #0f766e;
   font-family: var(--cf-font-mono);
   font-size: 11px;
   font-weight: 600;
@@ -563,10 +587,75 @@ async function onLogin() {
 }
 
 .panel-badge i {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--cf-teal);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--qh-teal);
+}
+
+/* 角色选择卡 */
+.role-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.role-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 10px 9px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #f8fafd;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.role-card:hover {
+  border-color: #93c5fd;
+  background: #ffffff;
+}
+
+.role-card.is-active {
+  border-color: var(--qh-primary);
+  background: #f0f5ff;
+  box-shadow: 0 0 0 3px rgba(25, 81, 195, 0.12);
+}
+
+.role-card__tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-bottom: 4px;
+  border-radius: 7px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.role-card.is-active .role-card__tag {
+  background: var(--qh-primary);
+  color: #ffffff;
+}
+
+.role-card__name {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--qh-text);
+}
+
+.role-card__desc {
+  font-size: 11px;
+  color: var(--qh-text-mute);
+  line-height: 1.35;
 }
 
 .login-form {
@@ -575,222 +664,89 @@ async function onLogin() {
   gap: 2px;
 }
 
-.role-switch {
-  width: 100%;
-}
-
-.role-switch :deep(.el-radio-button) {
-  flex: 1;
-}
-
-.role-switch :deep(.el-radio-button__inner) {
-  width: 100%;
-  border-radius: 10px;
-  border: 1px solid var(--cf-line);
-  box-shadow: none;
-  transition: all 200ms ease;
-}
-
 .login-btn {
-  position: relative;
-  overflow: hidden;
   width: 100%;
   height: 46px;
   margin-top: 6px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 11px !important;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 650;
   color: #fff;
-  background: transparent;
-  --el-button-bg-color: transparent;
-  --el-button-border-color: transparent;
-  --el-button-hover-bg-color: transparent;
-  --el-button-hover-border-color: transparent;
-  --el-button-active-bg-color: transparent;
-  /* 主按钮走全局科技渐变 token + 青色发光 */
-  background-image: var(--tech-gradient, linear-gradient(135deg, #1951c3 0%, #2b7ae0 50%, #00c2ff 100%));
-  box-shadow:
-    0 10px 24px rgba(25, 81, 195, 0.28),
-    0 0 20px -8px rgba(0, 194, 255, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22);
-  transition:
-    transform 240ms var(--qh-ease),
-    box-shadow 240ms var(--qh-ease),
-    background-image 240ms var(--qh-ease);
-}
-
-/* hover 微光：低亮度白色高光层，只动 opacity */
-.login-btn::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), transparent 62%);
-  opacity: 0;
-  transition: opacity 240ms var(--qh-ease);
-  pointer-events: none;
+  background-image: linear-gradient(135deg, #1d5ee0 0%, #1951c3 60%, #1443a6 100%);
+  box-shadow: 0 8px 20px -6px rgba(25, 81, 195, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 .login-btn:hover {
-  background-image: linear-gradient(135deg, #2b6ee0 0%, #2b8ae8 50%, #22d0ff 100%);
-  box-shadow:
-    0 14px 30px rgba(25, 81, 195, 0.36),
-    0 0 26px -8px rgba(0, 194, 255, 0.6),
-    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  box-shadow: 0 12px 26px -6px rgba(25, 81, 195, 0.55);
   transform: translateY(-1px);
 }
 
-.login-btn:hover::after {
-  opacity: 1;
-}
-
-.login-btn:active {
-  transform: translateY(0) scale(0.98);
-}
-
-.demo-box {
-  display: grid;
-  gap: 5px;
-  margin-top: 16px;
-  padding: 12px 14px;
-  border: 1px solid #dce7e5;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #f4faf9, #f7fbfb);
-  font-family: var(--cf-font-mono);
-  font-size: 12px;
-  color: var(--cf-mid);
-}
-
-.demo-box strong {
-  color: var(--cf-ink);
-  font-family: var(--cf-font-sans);
-  font-size: 12px;
-}
-
-.demo-item {
-  position: relative;
-  overflow: hidden;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  font: inherit;
-  font-size: 12px;
-  color: var(--cf-coral);
-  text-align: left;
-  cursor: pointer;
-  transition: transform 200ms var(--qh-ease);
-}
-
-/* hover 扫光：一次性低亮度靛蓝高光扫过 */
-.demo-item::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(105deg, transparent 32%, rgba(25, 81, 195, 0.12) 46%, rgba(0, 194, 255, 0.18) 54%, transparent 68%);
-  transform: translateX(-110%);
-  pointer-events: none;
-}
-
-.demo-item:hover {
-  text-decoration: underline;
-  transform: translateY(-1px);
-}
-
-.demo-item:hover::after {
-  animation: demo-sweep 0.7s var(--qh-ease);
-}
-
-.demo-item:focus-visible {
-  outline: 2px solid rgba(25, 81, 195, 0.55);
-  outline-offset: 2px;
-}
-
-@keyframes demo-sweep {
-  to {
-    transform: translateX(110%);
-  }
+/* 登录失败内联提示 */
+.login-error {
+  margin: 2px 0 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(220, 38, 38, 0.28);
+  border-radius: 10px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .role-hint {
   margin: 12px 0 0;
-  color: var(--cf-mid);
-  font-size: 12.5px;
+  color: var(--qh-text-mute);
+  font-size: 12px;
   line-height: 1.6;
 }
 
 .role-hint code {
   padding: 2px 6px;
   border-radius: 6px;
-  background: var(--cf-bg-deep);
-  color: var(--cf-coral);
+  background: #eef2f7;
+  color: var(--qh-primary);
   font-family: var(--cf-font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .panel-foot {
   margin: 0;
-  color: var(--cf-faint);
+  color: var(--qh-text-mute);
   font-family: var(--cf-font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
+  font-size: 11px;
+  letter-spacing: 0.03em;
   text-align: center;
-  animation: login-rise 0.8s ease 0.56s both;
 }
 
-/* 屏幕阅读器专用播报区：视觉隐藏但可被 aria-live 读出 */
 .login-live {
   position: absolute;
   width: 1px;
   height: 1px;
   margin: -1px;
-  padding: 0;
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-  border: 0;
 }
 
-/* ---------- 入场编排 keyframes（只动 transform/opacity/clip-path） ---------- */
 @keyframes login-rise {
-  from {
-    opacity: 0;
-    transform: translateY(14px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 @keyframes login-title-in {
-  from {
-    opacity: 0;
-    transform: translateY(16px);
-    clip-path: inset(0 0 100% 0);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-    clip-path: inset(0 0 0 0);
-  }
+  from { opacity: 0; transform: translateY(16px); clip-path: inset(0 0 100% 0); }
+  to { opacity: 1; transform: translateY(0); clip-path: inset(0 0 0 0); }
 }
 
 @keyframes login-card-in {
-  from {
-    opacity: 0;
-    transform: translateY(18px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+  from { opacity: 0; transform: translateY(16px) scale(0.988); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-/* ---------- 响应式：窄屏先保住场景，再落到表单 ---------- */
 @media (max-width: 1200px) {
   .login-panel {
-    padding: 36px 24px;
+    padding: 32px 22px;
   }
 }
 
@@ -800,155 +756,45 @@ async function onLogin() {
   }
 
   .login-hero {
-    min-height: 540px;
+    min-height: 460px;
   }
 
   .login-hero__inner {
-    padding: 30px 26px;
+    padding: 26px 22px;
   }
 
-  .hero-title {
-    font-size: clamp(28px, 5.2vw, 36px);
-  }
-
-  .hero-sub {
-    max-width: 52ch;
+  .hero-pillars {
+    grid-template-columns: 1fr;
   }
 
   .login-panel {
-    min-height: 0;
-    padding: 30px 20px 40px;
+    min-height: auto;
+    padding: 24px 16px 36px;
     border-left: 0;
-    border-top: 1px solid rgba(216, 180, 90, 0.16);
-  }
-
-  .login-card {
-    width: min(520px, 100%);
+    border-top: 1px solid var(--qh-border);
   }
 }
 
-@media (max-width: 600px) {
-  .login-hero {
-    min-height: 470px;
-  }
-
-  .login-hero__inner {
-    padding: 22px 18px;
-  }
-
-  .brand-mark {
-    width: 36px;
-    height: 36px;
-    flex-basis: 36px;
-    font-size: 17px;
-  }
-
-  .brand-name {
-    font-size: 17px;
-  }
-
-  .brand-school {
-    font-size: 10.5px;
-  }
-
-  .hero-title {
-    font-size: 27px;
-  }
-
-  .hero-sub {
-    margin-top: 12px;
-    font-size: 13.5px;
-    line-height: 1.7;
-  }
-
-  .hero-actions {
-    margin-top: 18px;
-  }
-
-  .hero-tags {
-    margin-top: 16px;
-  }
-
-  .hero-foot {
-    margin-top: 18px;
-  }
-
-  .hero-foot span:last-child {
-    display: none;
-  }
-
-  .login-panel {
-    padding: 22px 12px 30px;
-  }
-
+@media (max-width: 520px) {
   .login-card {
-    padding: 24px 20px 22px;
-    border-radius: 16px;
+    padding: 22px 18px 18px;
   }
 
-  .panel-title {
-    font-size: 23px;
-  }
-
-  .panel-badge {
-    padding: 5px 8px;
-    font-size: 10px;
-  }
-
-  .demo-box,
-  .demo-item {
-    font-size: 12.5px;
-    line-height: 1.6;
-  }
-}
-
-@media (pointer: coarse) {
-  /* 触屏不做 hover 抬升/扫光，避免粘滞 hover 态 */
-  .demo-item:hover {
-    transform: none;
-  }
-
-  .demo-item:hover::after {
-    animation: none;
-  }
-
-  .enter-btn:hover,
-  .login-btn:hover {
-    transform: none;
+  .role-cards {
+    grid-template-columns: 1fr;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .login-shell,
-  .enter-btn,
-  .enter-arw,
-  .teacher-link,
-  .login-btn,
-  .login-btn::after,
-  .demo-item {
-    transition: none;
-  }
-
   .brand-lockup,
+  .hero-kicker,
   .hero-title,
   .hero-sub,
   .hero-actions,
-  .hero-tags,
+  .hero-pillars,
   .hero-foot,
-  .login-card,
-  .panel-foot,
-  .demo-item::after {
-    animation: none;
-  }
-
-  .demo-item::after {
-    display: none;
-  }
-
-  .enter-btn:hover,
-  .login-btn:hover,
-  .demo-item:hover {
-    transform: none;
+  .login-card {
+    animation: none !important;
   }
 }
 </style>

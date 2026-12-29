@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
@@ -69,26 +68,6 @@ def validate_security_config(settings: Settings | None = None) -> None:
     """启动时校验安全配置；失败即停止，不允许回退到公开默认密钥。"""
     s = settings or get_settings()
     _secret(s)
-    if s.public_demo_mode:
-        allow_weak = bool(getattr(s, "public_demo_allow_weak_password", False))
-        if len(str(s.public_demo_password or "")) < 24 and not allow_weak:
-            raise RuntimeError(
-                "PUBLIC_DEMO_PASSWORD 必须至少 24 个字符；"
-                "确需短口令时显式设置 PUBLIC_DEMO_ALLOW_WEAK_PASSWORD=true"
-            )
-        if not _public_demo_accounts(s):
-            raise RuntimeError("PUBLIC_DEMO_ACCOUNTS 必须至少配置一个演示账号")
-
-
-def _public_demo_accounts(settings: Settings | None = None) -> set[tuple[str, str]]:
-    """解析公网演示允许列表；每项格式为 role:account。"""
-    s = settings or get_settings()
-    accounts: set[tuple[str, str]] = set()
-    for raw in str(s.public_demo_accounts or "").split(","):
-        role, separator, account = raw.strip().partition(":")
-        if separator and role in (ROLE_TEACHER, ROLE_STUDENT) and account.strip():
-            accounts.add((role, account.strip()))
-    return accounts
 
 
 # ----------------------------------------------------------------
@@ -133,22 +112,8 @@ def _connect(settings: Settings | None = None) -> pymysql.connections.Connection
     )
 
 
-def authenticate(role: str, account: str, password: str,
-                 tenant_id: int | None = None) -> dict[str, Any] | None:
-    """按角色查对应的账号表；库不可用时返回 None（登录失败，不外泄原因）。"""
-    settings = get_settings()
-    public_demo_login = False
-    if settings.public_demo_mode:
-        # 公网演示模式必须完全禁用旧的学号/工号口令，避免未列入白名单的
-        # 合成账号继续使用可猜测的初始口令登录。
-        if (role, str(account).strip()) not in _public_demo_accounts(settings):
-            return None
-        if not hmac.compare_digest(
-            str(password), str(settings.public_demo_password)
-        ):
-            return None
-        public_demo_login = True
-
+def authenticate(role: str, account: str, password: str) -> dict[str, Any] | None:
+    """按角色查对应的账号表；租户由账号记录唯一确定，库不可用返回 None。"""
     if role == ROLE_TEACHER:
         sql = ("SELECT t.`编号` AS id, t.`租户编号` AS tenant_id, t.`姓名` AS name, "
                "       t.`工号` AS employee_no, t.`口令摘要` AS password_hash "
@@ -165,11 +130,6 @@ def authenticate(role: str, account: str, password: str,
                "FROM `企业` e WHERE e.`账号` = %s")
     else:
         return None
-    params: list[Any] = [account]
-    if tenant_id:
-        alias = "t" if role == ROLE_TEACHER else "s"
-        sql += f" AND {alias}.`租户编号` = %s"
-        params.append(tenant_id)
     sql += " LIMIT 1"
 
     try:
@@ -179,7 +139,7 @@ def authenticate(role: str, account: str, password: str,
         return None
     try:
         with conn.cursor() as cur:
-            cur.execute(sql, tuple(params))
+            cur.execute(sql, (account,))
             rows = [dict(r) for r in cur.fetchall()]
     except (pymysql.MySQLError, OSError):
         return None
@@ -189,11 +149,9 @@ def authenticate(role: str, account: str, password: str,
     if not rows:
         return None
     row = rows[0]
-    if tenant_id and int(row["tenant_id"]) != int(tenant_id):
-        return None
     if role == ROLE_ENTERPRISE and str(row.get("status") or "") != "active":
         return None
-    if not public_demo_login and not verify_password(
+    if not verify_password(
         password, str(row["password_hash"] or ""), str(row["employee_no"])
     ):
         return None
@@ -246,11 +204,6 @@ def ctx_from_token(payload: Mapping[str, Any]) -> ToolContext:
         teacher_id=int(payload["teacher_id"]) if payload.get("teacher_id") else None,
         enterprise_id=int(payload["enterprise_id"]) if payload.get("enterprise_id") else None,
     )
-
-
-def anonymous_ctx() -> ToolContext:
-    """未携带 token 时的占位身份：只用于审计，不参与任何取数。"""
-    return ToolContext(actor_type="anonymous", tenant_id=0)
 
 
 # ----------------------------------------------------------------

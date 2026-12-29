@@ -33,7 +33,6 @@ from engine.interview import (
     dimension_scores,
     gap_list,
     improvement_plan,
-    parse_resume,
     parse_resume as parse_resume_engine,
     rubric_from_bank,
     rubric_of,

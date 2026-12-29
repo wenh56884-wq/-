@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date
 from typing import Any, Sequence
 
 import pymysql

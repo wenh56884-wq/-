@@ -150,6 +150,36 @@ def authorized_pool(enterprise_tenant_id: int) -> list[dict[str, Any]]:
     return rows
 
 
+def load_profiles(
+    pool: Sequence[Mapping[str, Any]], term: str
+) -> dict[tuple[int, str], dict[str, Any]]:
+    """按学校租户分组批量读取授权候选人画像，返回 (学校租户, 学号) → 画像。
+
+    同一企业可授权多个学校租户，故先按授权行上的学校租户分组，再对每个租户
+    一次性调用 recommend.load_students 批量取数；不逐人调用 load_student，
+    避免 300 人检索形成 N+1 SQL。画像缺失的学生由调用方按既有口径跳过。
+    """
+    nos_by_tenant: dict[int, list[str]] = {}
+    for grant in pool:
+        tenant_id = int(grant.get("school_tenant_id") or 0)
+        student_no = str(grant.get("student_no") or "")
+        if tenant_id and student_no:
+            nos_by_tenant.setdefault(tenant_id, []).append(student_no)
+
+    profiles: dict[tuple[int, str], dict[str, Any]] = {}
+    for tenant_id, student_nos in nos_by_tenant.items():
+        loaded = recommend.load_students(tenant_id, student_nos, term)
+        if isinstance(loaded, Mapping):
+            for student_no, profile in loaded.items():
+                profiles[(tenant_id, str(student_no))] = dict(profile)
+        else:
+            for profile in loaded or []:
+                student_no = str(profile.get("student_no") or "")
+                if student_no:
+                    profiles[(tenant_id, student_no)] = dict(profile)
+    return profiles
+
+
 def _display_name(full_name: Any) -> str:
     """展示名脱敏：保留首字符、其余以 * 代替；缺失给占位，绝不返回完整姓名。"""
     name = str(full_name or "").strip()
@@ -168,11 +198,12 @@ def _虚拟岗位(jd: Mapping[str, Any]) -> dict[str, Any]:
 
     百分制门槛（min_academic_score）走 gpa_gate 既有路径——引擎内部沿用 min_gpa
     键承载百分制平均分门槛；0–4 绩点门槛仅展示、绝不参与评分（契约 §6）。
+    仅有绩点门槛时给岗位打内部禁用标记，score_job 据此剔除整个成绩维度。
     """
-    gate = jd.get("min_academic_score")
-    if gate is None:
-        gate = jd.get("min_gpa") or 0.0
-    return {
+    academic_gate = to_float(jd.get("min_academic_score"))
+    has_academic_gate = academic_gate is not None and academic_gate > 0
+    gpa_only = not has_academic_gate and to_float(jd.get("min_gpa")) is not None
+    job = {
         "id": 0,
         "title": str(jd.get("title") or "企业岗位"),
         "company": str(jd.get("company") or ""),
@@ -183,8 +214,11 @@ def _虚拟岗位(jd: Mapping[str, Any]) -> dict[str, Any]:
         "exp_min": jd.get("exp_min"),
         "direction": str(jd.get("direction") or ""),
         "skill_tags": list(jd.get("skill_tags") or []),
-        "min_gpa": gate,
+        "min_gpa": academic_gate or 0.0,
     }
+    if gpa_only:
+        job[recommend.GPA_GATE_DISABLED] = True
+    return job
 
 
 def rank_candidates(

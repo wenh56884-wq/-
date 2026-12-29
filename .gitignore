@@ -45,3 +45,7 @@ grades.yaml
 # 生产环境配置（含密钥）
 .env.production
 .env.*.local
+
+# --- 本地登录态 / 终端句柄（含口令，禁止入库）---
+/login.json
+/handles.json

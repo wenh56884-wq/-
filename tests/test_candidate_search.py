@@ -63,6 +63,26 @@ def test_parse_jd_percent_score_feeds_gpa_gate_in_rank():
     assert by_key["K2"]["dims"]["gpa_gate"] > by_key["K1"]["dims"]["gpa_gate"]
 
 
+def test_rank_candidates_mixed_jd_uses_only_percent_gate():
+    """混合 JD 只按百分制门槛计算 gpa_gate，绩点门槛不换算、不叠加、不改变评分。"""
+    students = [_学生("S1", 80.0, ["Python"], key="K1"),
+                _学生("S2", 90.0, ["Python"], key="K2")]
+    mixed = cs.parse_jd("数据分析，要求 Python，平均分 85，绩点 3.5")
+    percent_only = cs.parse_jd("数据分析，要求 Python，平均分 85")
+    assert mixed["min_academic_score"] == 85.0
+    assert mixed["min_gpa"] == 3.5
+
+    mixed_ranked = cs.rank_candidates(mixed, students, top_n=10)
+    percent_ranked = cs.rank_candidates(percent_only, students, top_n=10)
+    mixed_by_key = {i["candidate_key"]: i for i in mixed_ranked["items"]}
+    percent_by_key = {i["candidate_key"]: i for i in percent_ranked["items"]}
+    for key in ("K1", "K2"):
+        assert mixed_by_key[key]["dims"] == percent_by_key[key]["dims"]
+        assert mixed_by_key[key]["final_score"] == percent_by_key[key]["final_score"]
+    assert mixed_by_key["K1"]["dims"]["gpa_gate"] == pytest.approx(80 / 85, abs=1e-4)
+    assert mixed_by_key["K2"]["dims"]["gpa_gate"] == 1.0
+
+
 def _学生(no, gpa, courses, directions=None, key="", grant_level="profile"):
     """构造「授权行 + 画像」合并后的候选人字典（与路由层组装形状一致）。"""
     return {
@@ -92,8 +112,15 @@ def test_rank_candidates_score_comes_from_engine():
                 "cold_start", "contact_allowed"):
         assert key in first, key
     assert "student_no" not in first and "name" not in first
-    # 绩点门槛仅展示：不影响打分维度
-    assert "gpa_gate" in first["dims"]
+    # 绩点门槛仅展示：gpa_gate 不进入 dims，也不参与评分
+    assert "gpa_gate" not in first["dims"]
+    other_gpa_ranked = cs.rank_candidates(
+        cs.parse_jd("后端开发，要求 Java、Go，绩点 4.0"), students, top_n=2)
+    assert [i["dims"] for i in ranked["items"]] == \
+        [i["dims"] for i in other_gpa_ranked["items"]]
+    assert [i["final_score"] for i in ranked["items"]] == \
+        [i["final_score"] for i in other_gpa_ranked["items"]]
+    assert not any("门槛" in text for i in ranked["items"] for text in i["缺口"] + i["建议"])
 
     # 关键断言：排名结果里的分数 == 直接调 score_job 的分数（未二次编造）
     direct = recommend.score_job(students[0], cs._虚拟岗位(jd))

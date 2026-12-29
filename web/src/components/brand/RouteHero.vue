@@ -1,8 +1,12 @@
 <template>
-  <section class="route-hero">
+  <section class="route-hero" :class="`route-hero--${tone}`">
+    <div class="route-hero__grid" aria-hidden="true" />
     <div class="route-hero__content">
       <div class="route-hero__copy">
-        <p v-if="eyebrow" class="route-hero__eyebrow">{{ eyebrow }}</p>
+        <p v-if="eyebrow" class="route-hero__eyebrow">
+          <span class="eyebrow-dot" aria-hidden="true" />
+          {{ eyebrow }}
+        </p>
         <h2 class="route-hero__title">{{ title }}</h2>
         <p v-if="desc" class="route-hero__desc">{{ desc }}</p>
         <div v-if="$slots.actions" class="route-hero__actions">
@@ -28,39 +32,65 @@
 </template>
 
 <script setup>
-// RouteHero：教师/学生首页的「本页结论」面板。
-//
-// 设计口径（2026-11-19 统一）：
-// 原先是深色渐变横幅 + 漂移光斑 + 胶囊 eyebrow + 扫光动画 + 白字按钮，
-// 学生首页、教师首页、校园洞察、职业搜索各有一块，且色相各不相同（墨绿/藏青/金色）。
-// 结果是「每个页面都像另一个产品的落地页」，与浅色工作区、靛蓝品牌色互相打架。
-// 现在改为与全站卡片同一族的说明面板：白底 + 1px 中性边 + 12px 圆角，
-// 标题用墨色、指标用等宽数字、语义色只作用在数值上。信息不变，装饰去掉。
-
 defineProps({
-  tone: { type: String, default: 'teacher' }, // 保留兼容：仅影响未指定 tone 的指标配色
+  tone: { type: String, default: 'teacher' },
   eyebrow: { type: String, default: '' },
   title: { type: String, default: '' },
   desc: { type: String, default: '' },
-  // [{ label, value, suffix?, tone?: 'red'|'orange'|'yellow'|'good'|'unknown' }]
   stats: { type: Array, default: () => [] }
 })
 </script>
 
 <style scoped>
 .route-hero {
-  padding: 20px 24px;
-  border: 1px solid #e7eaf1;
-  border-radius: 14px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  position: relative;
+  overflow: hidden;
+  padding: 22px 26px;
+  border: 1px solid var(--qh-border, #e2e8f0);
+  border-radius: 16px;
+  background:
+    linear-gradient(115deg, rgba(25, 81, 195, 0.035) 0%, rgba(13, 148, 136, 0.025) 45%, #ffffff 85%),
+    #ffffff;
+  box-shadow: var(--qh-shadow);
+}
+
+/* 左侧角色航标线 */
+.route-hero::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 18px;
+  bottom: 18px;
+  width: 4px;
+  border-radius: 0 4px 4px 0;
+  background: linear-gradient(180deg, #1951c3 0%, #0d9488 100%);
+}
+
+.route-hero--student::before {
+  background: linear-gradient(180deg, #0d9488 0%, #1951c3 100%);
+}
+
+/* 极淡工程坐标底纹（仅右侧装饰） */
+.route-hero__grid {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 38%;
+  pointer-events: none;
+  background-image: radial-gradient(rgba(25, 81, 195, 0.12) 1px, transparent 1px);
+  background-size: 16px 16px;
+  mask-image: linear-gradient(240deg, rgba(0, 0, 0, 0.7), transparent 72%);
+  -webkit-mask-image: linear-gradient(240deg, rgba(0, 0, 0, 0.7), transparent 72%);
 }
 
 .route-hero__content {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 28px;
+  gap: 24px 32px;
   flex-wrap: wrap;
   width: 100%;
 }
@@ -70,25 +100,41 @@ defineProps({
   min-width: 0;
 }
 
-/* 期次信息（如「本学期结论 · 2025-2026-2」）：普通小字，不再做成胶囊标签，
-   也不加字距——它不是装饰性的眉标，是一行数据注解。 */
 .route-hero__eyebrow {
-  margin: 0 0 6px;
-  color: var(--cf-faint);
-  font-size: 12.5px;
-  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 8px;
+  padding: 3px 10px 3px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: var(--qh-text-sub, #475569);
+  font-family: var(--cf-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.eyebrow-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--qh-primary, #1951c3);
+}
+
+.route-hero--student .eyebrow-dot {
+  background: var(--qh-teal, #0d9488);
 }
 
 .route-hero__title {
   margin: 0;
-  max-width: 62ch;
-  color: var(--cf-ink);
-  font-size: 21px;
-  font-weight: 680;
-  line-height: 1.5;
+  max-width: 60ch;
+  color: var(--qh-text, #0f172a);
+  font-size: clamp(19px, 1.8vw, 23px);
+  font-weight: 700;
+  line-height: 1.42;
   letter-spacing: -0.02em;
   text-wrap: balance;
-  /* 允许在空格/标点处换行，但不把「预警」这类中文词拆成两行 */
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
@@ -96,19 +142,18 @@ defineProps({
 .route-hero__desc {
   margin: 6px 0 0;
   max-width: 68ch;
-  color: var(--qh-text-sub);
+  color: var(--qh-text-sub, #475569);
   font-size: 13.5px;
-  line-height: 1.7;
+  line-height: 1.65;
 }
 
 .route-hero__actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 14px;
+  margin-top: 16px;
 }
 
-/* 指标：浅灰底小方片，数值等宽，语义色只染色数字 */
 .route-hero__stats {
   display: flex;
   gap: 10px;
@@ -116,52 +161,62 @@ defineProps({
 }
 
 .route-stat {
-  min-width: 104px;
-  padding: 10px 14px;
-  border: 1px solid #ecf0f6;
-  border-radius: 10px;
-  background: #f8f9fc;
+  min-width: 112px;
+  padding: 12px 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: rgba(248, 250, 253, 0.92);
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.route-stat:hover {
+  border-color: #cbd5e1;
+  background: #ffffff;
 }
 
 .route-stat__label {
   display: block;
-  color: var(--cf-faint);
+  color: var(--qh-text-mute, #64748b);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 550;
   line-height: 1.4;
 }
 
 .route-stat__value {
   display: block;
-  margin-top: 2px;
-  color: var(--cf-ink);
+  margin-top: 4px;
+  color: var(--qh-text, #0f172a);
   font-size: 24px;
-  font-weight: 680;
-  line-height: 1.25;
+  font-weight: 700;
+  line-height: 1.2;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
 
 .route-stat__value small {
-  margin-left: 2px;
+  margin-left: 3px;
   font-size: 12px;
   font-weight: 500;
-  color: var(--cf-faint);
+  color: var(--qh-text-mute, #64748b);
 }
 
-.route-stat--red .route-stat__value { color: #c0392b; }
-.route-stat--orange .route-stat__value { color: #b45f06; }
-.route-stat--yellow .route-stat__value { color: #9a6a05; }
-.route-stat--good .route-stat__value { color: #0f7a5a; }
-.route-stat--unknown .route-stat__value { color: var(--cf-mid); }
+.route-stat--red { border-color: #fecaca; background: #fef2f2; }
+.route-stat--red .route-stat__value { color: #b91c1c; }
+
+.route-stat--orange { border-color: #fde68a; background: #fffbeb; }
+.route-stat--orange .route-stat__value { color: #b45309; }
+
+.route-stat--yellow { border-color: #fef08a; background: #fefce8; }
+.route-stat--yellow .route-stat__value { color: #a16207; }
+
+.route-stat--good { border-color: #99f6e4; background: #f0fdfa; }
+.route-stat--good .route-stat__value { color: #0f766e; }
+
+.route-stat--unknown .route-stat__value { color: var(--qh-text-sub, #475569); }
 
 @media (max-width: 1023px) {
   .route-hero {
-    padding: 18px 18px;
-  }
-
-  .route-hero__title {
-    font-size: 19px;
+    padding: 18px 18px 18px 22px;
   }
 
   .route-stat {
@@ -169,11 +224,9 @@ defineProps({
   }
 }
 
-/* 手机端：按钮竖排等宽、三个指标三等分。
-   之前 flex-wrap 让第二个按钮换行、第三个指标独占一行，视觉上参差不齐。 */
 @media (max-width: 560px) {
   .route-hero {
-    padding: 16px;
+    padding: 16px 16px 16px 20px;
   }
 
   .route-hero__content {

@@ -69,6 +69,9 @@ flowchart LR
 | `/enterprise/candidates/search` | POST | 按 JD 或已发岗位检索人才 | `require_enterprise` | `候选人授权.企业租户编号=ctx.tenant_id` |
 | `/enterprise/candidates/{candidate_key}` | GET | 候选人详情及数字出处 | `require_enterprise` | 候选人键 + 企业租户 + 有效授权 |
 | `/enterprise/candidates/{candidate_key}/contact` | POST | 创建联系请求 | `require_enterprise` | 候选人、岗位均校验本企业租户 |
+| `/enterprise/candidates/{candidate_key}/contact` | GET | 按候选人回查联系状态（别名 `/contact-status`） | `require_enterprise` | 候选人键 + 企业租户 + 有效授权 |
+| `/enterprise/contacts/{request_id}` | GET | 按联系请求 ID 回查状态 | `require_enterprise` | `候选人联系记录.企业租户编号=ctx.tenant_id` |
+| `/enterprise/contacts` | GET | 本企业联系记录列表（仅状态字段） | `require_enterprise` | `候选人联系记录.企业租户编号=ctx.tenant_id` |
 
 统一错误：
 
@@ -91,6 +94,8 @@ flowchart LR
 | `role` | `enterprise \| teacher \| student` | 是 | 登录角色 |
 | `account` | string | 是 | 企业账号 / 教师工号 / 学生学号 |
 | `password` | string | 是 | 口令；只从请求读取用于校验，不入日志 |
+
+登录请求模型仅接受以上三个字段（`extra="forbid"`）：请求体额外携带 `tenant_id / enterprise_id / teacher_id / student_id / student_no` 等身份字段一律返回 422，且在认证查库之前被校验层拒绝、不触达数据库；登录租户只由账号记录确定，不接受客户端指定。
 
 响应在现有字段上增加：
 
@@ -254,6 +259,111 @@ flowchart LR
 | `note` | string | 固定提示“联系请求已创建，待学校或学生处理” |
 
 重复请求返回 409；不得返回手机号、邮箱、学号或完整姓名。
+
+### 5.8 联系状态回查
+
+联系状态回查共四个 GET 端点，均只返回资源 ID、状态与时间，**不返回留言原文及任何学生 PII**（学号、姓名、手机、邮箱）。
+
+| 接口 | 用途 |
+|---|---|
+| `GET /enterprise/candidates/{candidate_key}/contact` | 按候选人回查其在本企业下的联系记录（`/contact-status` 为等价别名） |
+| `GET /enterprise/candidates/{candidate_key}/contact-status` | 同上，显式命名别名 |
+| `GET /enterprise/contacts/{request_id}` | 按联系请求主键回查单条记录 |
+| `GET /enterprise/contacts` | 本企业租户内联系记录列表（筛选/审计用） |
+
+#### 5.8.1 鉴权与隔离
+
+- 必须携带 `Authorization: Bearer <token>`；缺失、无效或过期返回 401。
+- token 角色必须为 `enterprise` 且含非空 `enterprise_id`，否则返回 403（教师/学生 token 一律 403）。
+- 所有查询以 JWT 中的 `tenant_id` 作为 `企业租户编号` 过滤条件；候选人回查还必须通过 `候选人授权` 有效授权校验（`状态='active'`、未过期、JOIN 学生归属一致），跨租户与不存在统一 404，不泄露存在性。
+- 查询参数出现身份字段（`tenant_id / enterprise_id / teacher_id / student_id / student_no` 及中文字段别名）返回 422，且不进入数据层；鉴权失败优先于 422（无 token 先 401，角色不符先 403）。
+
+#### 5.8.2 按候选人回查
+
+`GET /enterprise/candidates/{candidate_key}/contact`（或 `/contact-status`）
+
+参数：
+
+| 位置 | 字段 | 类型 | 必填 | 约束与说明 |
+|---|---|---|---|---|
+| path | `candidate_key` | string | 是 | 候选人资源令牌（不可反推学号） |
+| query | `job_id` | int \| null | 否 | ≥1；传入时先校验岗位属于本企业租户，跨租户/不存在返回 404；不传则汇总该候选人在本企业全部岗位下的联系记录 |
+
+响应：
+
+| 字段 | 类型 | 空值 | 说明 |
+|---|---|---|---|
+| `candidate_key` | string | — | 回显路径中的候选人键 |
+| `job_id` | int \| null | 无记录且未传 `job_id` 时为 `null` | 传了 `job_id` 则回显；否则取最新一条记录的 `job_id` |
+| `request_id` | int \| null | 无记录时为 `null` | 最新一条联系请求主键 |
+| `status` | string | 无记录时为 `none` | 状态枚举，见 5.8.4 |
+| `created_at` | string | 无记录时为 `""` | 最新记录创建时间，ISO 8601 |
+| `handled_at` | string | 未处理或无记录时为 `""` | 最新记录处理时间，ISO 8601 |
+| `has_contact` | bool | 无记录时为 `false` | 是否存在联系记录 |
+| `contact` | object \| null | 无记录时为 `null` | 最新一条记录，结构同 `items[]` 元素 |
+| `items` | object[] | 无记录时为 `[]` | 全部联系记录（受 `job_id` 过滤） |
+| `note` | string | 无记录时为“暂无联系请求” | 状态中文提示，见 5.8.4 |
+
+`items[]` / `contact` 元素字段固定为：`request_id: int`、`job_id: int`、`status: string`、`created_at: string`、`handled_at: string`；不含 `message` / 留言及任何 PII。
+
+排序：按 `创建时间 DESC, 编号 DESC` 排列，`items[0]` / `contact` 即最新状态。
+
+#### 5.8.3 按请求 ID 回查与列表
+
+`GET /enterprise/contacts/{request_id}`
+
+参数：`request_id: int`（path，必填）。
+
+响应：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `request_id` | int | 联系请求主键 |
+| `job_id` | int | 岗位资源 ID |
+| `candidate_key` | string | 候选人资源令牌（经授权记录 JOIN 取得） |
+| `status` | string | 状态枚举，见 5.8.4 |
+| `created_at` | string | 创建时间，ISO 8601 |
+| `handled_at` | string | 处理时间；未处理时为 `""` |
+| `note` | string | 状态中文提示 |
+
+不存在或属于其他企业租户统一返回 404（`detail="联系请求不存在或无权查看"`）。
+
+`GET /enterprise/contacts`
+
+参数：
+
+| 字段 | 类型 | 默认 | 约束与说明 |
+|---|---|---|---|
+| `job_id` | int \| null | `null` | ≥1；仅作本企业租户内的岗位过滤，不单独校验岗位归属，跨租户 `job_id` 自然返回空列表 |
+| `candidate_key` | string \| null | `null` | 最长 64；按候选人键过滤 |
+| `status` | string \| null | `null` | 仅允许 5.8.4 四个状态值，非法值 422 |
+| `limit` | int | 50 | 1–100 |
+
+响应：`items[]` 元素为 `{request_id, job_id, status, created_at, handled_at, candidate_key}`；`total` 为本次返回条数（等于 `len(items)`，非库内总数）；无匹配时 `items=[]`、`total=0`。排序同 5.8.2：`创建时间 DESC, 编号 DESC`。
+
+#### 5.8.4 状态枚举、空值与错误码
+
+状态枚举（数据库 `候选人联系记录.状态`）：
+
+| 值 | 含义 | `note` 固定文案 |
+|---|---|---|
+| `requested` | 联系请求已创建，待学校或学生处理 | 联系请求已创建，待学校或学生处理 |
+| `accepted` | 联系请求已通过 | 联系请求已通过 |
+| `rejected` | 联系请求已拒绝 | 联系请求已拒绝 |
+| `cancelled` | 联系请求已取消 | 联系请求已取消 |
+| `none` | 仅回查接口使用：无任何联系记录 | 暂无联系请求 |
+
+空值口径：无记录时 `status="none"`、`has_contact=false`、`request_id=null`、`job_id=null`（未指定岗位）、`contact=null`、`items=[]`、`created_at=""`、`handled_at=""`；列表无匹配时 `items=[]`、`total=0`。未处理记录 `handled_at=""`，不编造时间。
+
+错误码：
+
+| 状态 | 场景 |
+|---|---|
+| 401 | 未携带/无效/过期 Bearer token |
+| 403 | 非企业角色，或企业 token 缺少 `enterprise_id` |
+| 404 | 候选人键无效/授权失效/跨企业租户；指定 `job_id` 不属于当前企业；按 `request_id` 回查不存在或跨租户 |
+| 422 | 查询参数携带伪造身份字段；`job_id < 1`、`limit` 越界、`status` 非法枚举、`request_id` 非整数 |
+| 500 | 数据库或解析异常（不静默返回空列表） |
 
 ## 6. 成绩口径硬约束
 

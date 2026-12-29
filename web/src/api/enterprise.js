@@ -39,3 +39,11 @@ export function contactCandidate(candidateKey, { jobId, message }) {
     { job_id: jobId, message },
   )
 }
+
+// 联系状态回查：只返回状态/时间/资源 ID，不含留言与任何 PII；无记录时 status=none
+export function contactStatus(candidateKey, params) {
+  return http.get(
+    `/enterprise/candidates/${encodeURIComponent(candidateKey)}/contact-status`,
+    { params },
+  )
+}

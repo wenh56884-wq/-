@@ -219,11 +219,22 @@
       </div>
       <el-empty v-if="!overview.top_risk_students?.length" description="暂无数据" />
       <ul v-else class="risk-list">
-        <li v-for="(s, i) in overview.top_risk_students" :key="s.student_no"
-          class="risk-row" :style="{ '--qh-index': Math.min(i, 11) }">
-          <el-tag :type="levelType(s.level)" size="small">{{ s.student_no }}</el-tag>
+        <li
+          v-for="(s, i) in overview.top_risk_students"
+          :key="s.student_no"
+          class="risk-row"
+          role="button"
+          tabindex="0"
+          :style="{ '--qh-index': Math.min(i, 11) }"
+          @click="openProfile(s)"
+          @keyup.enter="openProfile(s)"
+        >
+          <span class="risk-rank">{{ i + 1 }}</span>
+          <el-tag :type="levelType(s.level)" size="small" effect="dark">{{ s.student_no }}</el-tag>
           <span class="risk-name">{{ s.name || '—' }}</span>
+          <span class="risk-bar"><i :style="{ width: `${Math.min(100, Math.max(8, Number(s.risk_score || 0)))}%` }" /></span>
           <span class="risk-score">{{ s.risk_score }}</span>
+          <span class="risk-go" aria-hidden="true">↗</span>
         </li>
       </ul>
     </section>
@@ -379,7 +390,7 @@
       </template>
     </el-dialog>
 
-    <el-drawer v-model="drawer" :title="`${profile.name || ''}（${profile.student_no || ''}）画像`" size="520px">
+    <el-drawer v-model="drawer" :title="`${profile.name || ''}（${profile.student_no || ''}）画像`" :size="drawerSize">
       <div v-loading="profileLoading" class="drawer-panel">
         <el-empty v-if="!profile.student_no && !profileLoading" description="未加载到画像" />
         <template v-else>
@@ -446,7 +457,8 @@ function queueReveal() {
 
 const LEVEL_TEXT = { red: '红色', orange: '橙色', yellow: '黄色', none: '正常', unknown: '数据不足' }
 const LEVEL_TYPE = { red: 'danger', orange: 'warning', yellow: 'warning', none: 'success', unknown: 'info' }
-const COLORS = ['#e5484d', '#f5a623', '#f0c808', '#4cb971', '#5f6672']
+const COLORS = ['#dc2626', '#d97706', '#eab308', '#0d9488', '#64748b']
+const drawerSize = computed(() => (window.innerWidth < 768 ? '100%' : '540px'))
 
 const HISTORY_KEY = 'qh_class_history'
 const className = ref(localStorage.getItem('qh_last_class') || '')
@@ -931,7 +943,7 @@ function renderGap(data) {
           name: '班级具备率',
           type: 'bar',
           data: rows.map((row) => row.class_rate ?? 0),
-          itemStyle: { color: '#4cb971', borderRadius: [0, 4, 4, 0] }
+          itemStyle: { color: '#0d9488', borderRadius: [0, 4, 4, 0] }
         },
         {
           name: '岗位需求率',
@@ -940,7 +952,7 @@ function renderGap(data) {
           itemStyle: {
             color: (params) => {
               const level = rows[params.dataIndex]?.level
-              return level === 'red' ? '#e5484d' : level === 'orange' ? '#f5a623' : '#5f6672'
+              return level === 'red' ? '#dc2626' : level === 'orange' ? '#d97706' : '#64748b'
             },
             borderRadius: [0, 4, 4, 0]
           }
@@ -1009,9 +1021,14 @@ onBeforeUnmount(() => {
 }
 
 .to-files {
-  color: var(--qh-red);
+  color: var(--qh-primary);
+  font-weight: 600;
   text-decoration: none;
-  font-size: 12px;
+  font-size: 12.5px;
+}
+
+.to-files:hover {
+  text-decoration: underline;
 }
 
 .option-note {
@@ -1198,10 +1215,10 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.seg-red { background: #e5484d; }
-.seg-orange { background: #f5a623; }
-.seg-yellow { background: #f0c808; }
-.seg-none { background: #4cb971; }
+.seg-red { background: #dc2626; }
+.seg-orange { background: #d97706; }
+.seg-yellow { background: #eab308; }
+.seg-none { background: #0d9488; }
 
 .split-legend {
   display: flex;
@@ -1224,10 +1241,10 @@ onBeforeUnmount(() => {
   border-radius: 999px;
 }
 
-.dot-red { background: #e5484d; }
-.dot-orange { background: #f5a623; }
-.dot-yellow { background: #f0c808; }
-.dot-none { background: #4cb971; }
+.dot-red { background: #dc2626; }
+.dot-orange { background: #d97706; }
+.dot-yellow { background: #eab308; }
+.dot-none { background: #0d9488; }
 
 .hero-info {
   display: flex;
@@ -1512,24 +1529,76 @@ onBeforeUnmount(() => {
   list-style: none;
   margin: 0;
   padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .risk-list li {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 0;
-  font-size: 13px;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--qh-border);
+  border-radius: 12px;
+  background: #f8fafd;
+  font-size: 13.5px;
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease;
+}
+
+.risk-list li:hover {
+  border-color: var(--qh-primary);
+  background: #ffffff;
+  transform: translateX(2px);
+}
+
+.risk-rank {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  border-radius: 6px;
+  background: #fee2e2;
+  color: #b91c1c;
+  font-family: var(--cf-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .risk-name {
-  color: #4e5969;
+  color: var(--qh-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.risk-bar {
+  flex: 1 1 48px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.risk-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f59e0b, #dc2626);
 }
 
 .risk-score {
-  margin-left: auto;
-  font-weight: 600;
+  font-family: var(--cf-font-mono);
+  font-weight: 700;
   color: var(--qh-red);
+  font-variant-numeric: tabular-nums;
+}
+
+.risk-go {
+  font-size: 12px;
+  color: var(--qh-text-mute);
 }
 
 .gap-note {

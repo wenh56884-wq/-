@@ -324,11 +324,11 @@ async function removeMemory(id) {
 
 /* 输入聚焦：整条控制条响应，边框与光晕轻轻点亮 */
 .pet-console:focus-within {
-  border-color: #c3b8fc;
+  border-color: #93c5fd;
   box-shadow:
-    0 4px 12px rgba(40, 50, 90, 0.10),
-    0 14px 32px rgba(124, 108, 248, 0.16),
-    0 0 0 3px rgba(124, 108, 248, 0.10);
+    0 4px 12px rgba(15, 23, 42, 0.08),
+    0 14px 32px rgba(25, 81, 195, 0.14),
+    0 0 0 3px rgba(25, 81, 195, 0.10);
 }
 
 /* 收起态：整条退成一颗圆形按钮，圆形本身由 .pet-expand 绘制 */
@@ -366,29 +366,29 @@ async function removeMemory(id) {
 
 .pet-send {
   border: none;
-  background: linear-gradient(135deg, #8f7ffb 0%, #3b6ee5 55%, #6a5ce8 100%);
+  background: linear-gradient(135deg, #2563eb 0%, #1951c3 60%, #0d9488 125%);
   color: #fff;
   border-radius: 999px;
   padding: 6px 14px;
   font-size: 13px;
   cursor: pointer;
-  box-shadow: 0 3px 10px rgba(124, 108, 248, 0.32);
+  box-shadow: 0 3px 10px rgba(25, 81, 195, 0.28);
   transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
 }
 
 .pet-send:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 5px 14px rgba(124, 108, 248, 0.42);
+  box-shadow: 0 5px 14px rgba(25, 81, 195, 0.38);
   filter: brightness(1.05);
 }
 
 .pet-send:active:not(:disabled) {
   transform: translateY(0) scale(0.96);
-  box-shadow: 0 2px 6px rgba(124, 108, 248, 0.3);
+  box-shadow: 0 2px 6px rgba(25, 81, 195, 0.25);
 }
 
 .pet-send:disabled {
-  background: #c5c0e8;
+  background: #cbd5e1;
   box-shadow: none;
   cursor: not-allowed;
 }
@@ -529,12 +529,12 @@ async function removeMemory(id) {
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: linear-gradient(135deg, #8f7ffb 0%, #3b6ee5 58%, #1951c3 100%);
+  background: linear-gradient(135deg, #2563eb 0%, #1951c3 60%, #0d9488 125%);
   color: #fff;
   cursor: pointer;
   box-shadow:
-    0 4px 10px rgba(40, 50, 90, 0.12),
-    0 12px 26px rgba(59, 110, 229, 0.28);
+    0 4px 10px rgba(15, 23, 42, 0.12),
+    0 12px 26px rgba(25, 81, 195, 0.30);
   transition: transform 180ms ease, box-shadow 180ms ease;
 }
 

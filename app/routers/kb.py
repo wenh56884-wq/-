@@ -47,15 +47,6 @@ def _owner(ctx: ToolContext) -> tuple[str, int | None]:
     return "student", ctx.student_id
 
 
-def _chunk_rows(ctx: ToolContext, doc_id: int | None = None) -> list[dict[str, Any]]:
-    """取本租户的检索底表（块 + 文档标题）。doc_id 给了就只取那份文档。"""
-    conn = _conn()
-    try:
-        return kb_store.fetch_chunks(conn, ctx.tenant_id, doc_id)
-    finally:
-        conn.close()
-
-
 def search_knowledge(ctx: ToolContext, query: str, top_k: int = 4,
                      doc_id: int | None = None) -> list[dict[str, Any]]:
     """供对话工具与接口共用：返回带页码的块级命中（空列表 = 没查到）。"""

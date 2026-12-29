@@ -15,7 +15,20 @@ function showErrorOnce(message) {
   ElMessage.error(message)
 }
 
-// 按 error 判型：网络不通 / 超时 / 5xx / 4xx 各有明确口径，不再一律叫「服务内部错误」。
+// 按 error 判型：网络不通 / 超时 / 5xx / 4xx（含 Pydantic 422 校验数组）各有明确口径
+function formatDetail(detail) {
+  if (typeof detail === 'string' && detail.trim()) return detail
+  if (Array.isArray(detail) && detail.length) {
+    const first = detail[0]
+    if (typeof first === 'string') return first
+    if (first?.msg) {
+      const loc = Array.isArray(first.loc) ? first.loc.filter((x) => x !== 'body').join('.') : ''
+      return loc ? `${loc}: ${first.msg}` : first.msg
+    }
+  }
+  return ''
+}
+
 function messageOf(error, status, detail) {
   const code = error?.code
   const text = typeof error?.message === 'string' ? error.message : ''
@@ -25,13 +38,29 @@ function messageOf(error, status, detail) {
   if (code === 'ECONNABORTED') {
     return '请求超时：数据量可能较大，请稍后重试'
   }
+  const cleanDetail = formatDetail(detail)
   if (error?.response) {
     if (status >= 500) return `服务内部错误（HTTP ${status}），请联系运维查看日志`
+    if (status === 403) {
+      return cleanDetail || '当前账号无权访问此资源（HTTP 403）'
+    }
+    if (status === 409) {
+      return cleanDetail || '操作冲突：资源状态已变更或重复提交（HTTP 409）'
+    }
     if (status >= 400 && status < 500) {
-      return typeof detail === 'string' && detail ? detail : `请求失败（HTTP ${status}）`
+      return cleanDetail || `请求失败（HTTP ${status}）`
     }
   }
-  return typeof detail === 'string' ? detail : '请求失败'
+  return cleanDetail || '请求失败'
+}
+
+// 页面内联错误提示复用同一判型口径：网络/超时/5xx/403/409/422 文案与全局拦截器一致。
+// 返回 '请求失败' 时改用调用方给的兜底文案，避免页面只显示一句无意义的“请求失败”。
+export function errorMessage(error, fallback = '请求失败') {
+  const status = error?.response?.status
+  const detail = error?.response?.data?.detail
+  const message = messageOf(error, status, detail)
+  return message === '请求失败' ? fallback : message
 }
 
 // axios 实例：开发态走 /api（Vite proxy rewrite 到后端根路径）；
@@ -90,6 +119,11 @@ http.interceptors.response.use(
       } catch {
         /* 非 JSON（真的是文件）就保留原提示 */
       }
+    }
+    // 登录请求本身的失败（口令错误 / 参数校验 / 网络异常）由登录页内联展示；
+    // 不能当成“token 失效”清会话，也不重复弹全局错误。
+    if (String(error?.config?.url || '').includes('/auth/login')) {
+      return Promise.reject(error)
     }
     if (status === 401) {
       showErrorOnce('登录已失效，请重新登录')

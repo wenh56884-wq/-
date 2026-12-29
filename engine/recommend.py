@@ -37,6 +37,8 @@ _SCORE_NDIGITS = 4
 # 单次最多候选岗位数（按 job_id 升序确定性截断）
 MAX_CANDIDATES = 400
 DEFAULT_TOP_N = 10
+# 内部岗位标记：JD 仅有 0–4 绩点门槛时，成绩维度不参与评分。
+GPA_GATE_DISABLED = "gpa_gate_disabled"
 
 
 # ----------------------------------------------------------------
@@ -217,12 +219,21 @@ def score_job(student: Mapping[str, Any], job: Mapping[str, Any]) -> dict[str, A
     tags = [str(t) for t in (job.get("skill_tags") or [])]
 
     major_score, major_reason = major_match_of(student.get("major"), direction)
-    # 门槛优先用岗位显式给出的值（企业端 JD 解析出的百分制平均分门槛）；
-    # 库内岗位行没有 min_gpa 列，取不到就按「学历+经验」折算，行为不变。
-    gate = to_float(job.get("min_gpa"))
-    if gate is None or gate <= 0:
-        gate = min_gpa_of(job)
-    gpa_score, gpa_hit, gpa_gap, _delta = gpa_gate_of(to_float(student.get("gpa")), gate)
+    # 企业端 JD 仅有 0–4 绩点门槛时，学生画像没有同口径绩点，成绩维度整体不参与：
+    # 不计算门槛、不进入 dims、不参与权重归一，也不生成命中/缺口/建议话术。
+    gpa_gate_disabled = bool(job.get(GPA_GATE_DISABLED))
+    gate = 0.0
+    gpa_score = 0.0
+    gpa_hit = ""
+    gpa_gap = ""
+    if not gpa_gate_disabled:
+        # 门槛优先用岗位显式给出的值（企业端 JD 解析出的百分制平均分门槛）；
+        # 库内岗位行没有 min_gpa 列，取不到就按「学历+经验」折算，行为不变。
+        gate = to_float(job.get("min_gpa"))
+        if gate is None or gate <= 0:
+            gate = min_gpa_of(job)
+        gpa_score, gpa_hit, gpa_gap, _delta = gpa_gate_of(
+            to_float(student.get("gpa")), gate)
     cover_score, skill_hits, skill_gaps = skill_cover_of(
         list(student.get("skills") or []), tags)
     interest_score, interest_reason = interest_fit_of(
@@ -235,12 +246,11 @@ def score_job(student: Mapping[str, Any], job: Mapping[str, Any]) -> dict[str, A
 
     has_skill = bool(tags)
     has_interest = bool(student.get("directions"))
-    dims = {
-        "major_match": major_score,
-        "gpa_gate": gpa_score,
-        "skill_cover": cover_score,
-        "interest_fit": interest_score,
-    }
+    dims = {"major_match": major_score}
+    if not gpa_gate_disabled:
+        dims["gpa_gate"] = gpa_score
+    dims["skill_cover"] = cover_score
+    dims["interest_fit"] = interest_score
     if has_soft:
         dims["soft_skills"] = soft_score
     if has_potential:
@@ -458,6 +468,150 @@ def load_student(tenant_id: int, student_no: str, term: str) -> dict[str, Any]:
         "skills": [str(c["name"]) for c in courses],  # 课名即技能证据
         "directions": directions,
         "abilities": abilities,  # 软技能测评五维复合能力（无则 None）
+    }
+
+
+# 默认单人加载器引用：load_students 据此判断调用方是否替换了 load_student。
+_DEFAULT_LOAD_STUDENT = load_student
+
+
+def _empty_profile(student_no: str, term: str) -> dict[str, Any]:
+    """构造与 load_student 同形状的空画像（查无数据时如实返回，不补 0）。"""
+    return {
+        "student_no": str(student_no),
+        "term": str(term),
+        "major": "",
+        "gpa": None,
+        "skills": [],
+        "directions": [],
+        "abilities": None,
+    }
+
+
+def _copy_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
+    """画像浅拷贝（列表/能力字典复制），避免调用方改动污染批量缓存。"""
+    abilities = profile.get("abilities")
+    return {
+        "student_no": str(profile.get("student_no") or ""),
+        "term": str(profile.get("term") or ""),
+        "major": str(profile.get("major") or ""),
+        "gpa": to_float(profile.get("gpa")),
+        "skills": [str(s) for s in (profile.get("skills") or [])],
+        "directions": [str(d) for d in (profile.get("directions") or [])],
+        "abilities": dict(abilities) if isinstance(abilities, Mapping) else None,
+    }
+
+
+def _batch_load_student_profiles(
+    tenant_id: int, student_nos: Sequence[str], term: str
+) -> dict[str, dict[str, Any]]:
+    """按租户 + 学号集合批量读取画像：成绩/课程/测评/DuckDB 特征各一次查询。
+
+    返回与 load_student 完全同形状的画像字典（键为学号）；任一学生无数据时
+    返回该学生的空画像，不编造分数、不把缺失补 0。
+    """
+    nos = list(dict.fromkeys(str(s) for s in student_nos if str(s).strip()))
+    if not nos:
+        return {}
+    tid = int(tenant_id)
+    profiles = {no: _empty_profile(no, term) for no in nos}
+    placeholders = ", ".join(["%s"] * len(nos))
+
+    base_rows = _query(
+        "SELECT s.`学号` AS student_no, s.`专业` AS major, AVG(sc.`分数`) AS gpa "
+        "FROM `学生` s "
+        "JOIN `成绩` sc ON sc.`学生编号` = s.`编号` AND sc.`学期` = %s "
+        f"WHERE s.`租户编号` = %s AND s.`学号` IN ({placeholders}) "
+        "GROUP BY s.`学号`, s.`专业`",
+        [term, tid, *nos],
+    )
+    seen_base: set[str] = set()
+    for row in base_rows:
+        no = str(row.get("student_no") or "")
+        if no not in profiles or no in seen_base:
+            continue
+        seen_base.add(no)
+        profiles[no]["major"] = str(row.get("major") or "")
+        profiles[no]["gpa"] = to_float(row.get("gpa"))
+
+    course_rows = _query(
+        "SELECT DISTINCT s.`学号` AS student_no, c.`课程名称` AS name "
+        "FROM `成绩` sc "
+        "JOIN `课程` c ON c.`编号` = sc.`课程编号` "
+        "JOIN `学生` s ON s.`编号` = sc.`学生编号` AND s.`租户编号` = %s "
+        f"WHERE s.`学号` IN ({placeholders}) AND sc.`学期` = %s",
+        [tid, *nos, term],
+    )
+    for row in course_rows:
+        no = str(row.get("student_no") or "")
+        if no in profiles and row.get("name"):
+            profiles[no]["skills"].append(str(row["name"]))
+
+    try:
+        from engine.store import DuckDBStore
+
+        feature_rows = DuckDBStore().read_student_features(nos, term)
+    except Exception:
+        feature_rows = []
+    for row in feature_rows:
+        no = str(row.get("student_no") or "")
+        if no not in profiles:
+            continue
+        try:
+            pref = row.get("course_pref") or {}
+            if isinstance(pref, str):
+                pref = json.loads(pref)
+            profiles[no]["directions"] = sorted(str(k) for k in pref)
+        except Exception:
+            profiles[no]["directions"] = []
+
+    ability_rows = _query(
+        "SELECT x.`student_no` AS student_no, x.`abilities` AS abilities FROM ("
+        "  SELECT s.`学号` AS student_no, r.`复合能力` AS abilities, "
+        "         ROW_NUMBER() OVER (PARTITION BY s.`学号` "
+        "           ORDER BY r.`创建时间` DESC, r.`编号` DESC) AS rn "
+        "  FROM `测评结果` r "
+        "  JOIN `学生` s ON s.`编号` = r.`学生编号` AND s.`租户编号` = %s "
+        f"  WHERE r.`租户编号` = %s AND s.`学号` IN ({placeholders})"
+        ") x WHERE x.`rn` = 1",
+        [tid, tid, *nos],
+    )
+    for row in ability_rows:
+        no = str(row.get("student_no") or "")
+        if no not in profiles:
+            continue
+        raw = row.get("abilities")
+        if not raw:
+            continue
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (ValueError, TypeError):
+                raw = None
+        if isinstance(raw, Mapping):
+            profiles[no]["abilities"] = {str(k): to_float(v) for k, v in raw.items()}
+    return profiles
+
+
+def load_students(
+    tenant_id: int, student_nos: Sequence[str], term: str
+) -> dict[str, dict[str, Any]]:
+    """批量读取多名学生画像（键为学号），供企业端候选人检索一次性取数。
+
+    默认走批量 SQL（每个数据源一次查询），不再逐人调用 load_student；
+    若调用方替换了 load_student（自定义画像来源/测试桩），则逐个委托，
+    保持既有调用方行为不变。
+    """
+    nos = list(dict.fromkeys(str(s) for s in student_nos if str(s).strip()))
+    if not nos:
+        return {}
+    tid = int(tenant_id)
+    if load_student is not _DEFAULT_LOAD_STUDENT:
+        return {no: load_student(tid, no, term) for no in nos}
+    profiles = _batch_load_student_profiles(tid, nos, term)
+    return {
+        no: _copy_profile(profiles.get(no) or _empty_profile(no, term))
+        for no in nos
     }
 
 

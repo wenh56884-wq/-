@@ -532,17 +532,28 @@ function renderChart() {
     },
     series: [
       {
-        name: '平均分', type: 'line', smooth: true,
+        name: '平均分', type: 'line', smooth: true, symbolSize: 7,
         data: rows.map((r) => r.avg),
-        lineStyle: { color: '#ea580c', width: 2 },
-        itemStyle: { color: '#ea580c' },
-        areaStyle: { opacity: 0.08 }
+        lineStyle: { color: '#0d9488', width: 2.5 },
+        itemStyle: { color: '#0d9488' },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: 'rgba(13, 148, 136, 0.18)' },
+            { offset: 1, color: 'rgba(13, 148, 136, 0.01)' }
+          ])
+        }
       },
       {
-        name: '加权均分', type: 'line', smooth: true,
+        name: '加权均分', type: 'line', smooth: true, symbolSize: 7,
         data: rows.map((r) => r.weighted),
-        lineStyle: { color: '#1951c3', width: 2 },
-        itemStyle: { color: '#1951c3' }
+        lineStyle: { color: '#1951c3', width: 2.5 },
+        itemStyle: { color: '#1951c3' },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: 'rgba(25, 81, 195, 0.14)' },
+            { offset: 1, color: 'rgba(25, 81, 195, 0.01)' }
+          ])
+        }
       }
     ]
   }, true)
@@ -799,8 +810,8 @@ onBeforeUnmount(() => {
 }
 
 .is-top {
-  color: #ea580c;
-  font-weight: 650;
+  color: #0d9488;
+  font-weight: 700;
 }
 
 .fail {

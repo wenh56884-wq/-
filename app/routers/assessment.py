@@ -6,8 +6,7 @@
 from __future__ import annotations
 
 import json
-import time
-from typing import Any, Mapping
+from typing import Any
 
 import pymysql
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -33,19 +32,6 @@ def _conn() -> pymysql.connections.Connection:
     return pymysql.connect(host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
                            password=s.mysql_password, database=s.mysql_db,
                            charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
-
-
-def _question_row(qid: int) -> dict[str, Any] | None:
-    conn = _conn()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT `编号`,`类别`,`维度`,`题面`,`选项`,`选项分值` "
-                "FROM `测评题目` WHERE `编号`=%s AND `是否启用`=1", (qid,))
-            row = cur.fetchone()
-            return dict(row) if row else None
-    finally:
-        conn.close()
 
 
 @router.get("/questions")
