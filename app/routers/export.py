@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from agents import tools
 from agents.tools import ToolContext
 from app import exporters
 from app.auth import get_current_ctx, require_student, require_teacher
+from app.db_common import http_errors
 from engine import warning
 
 router = APIRouter(prefix="/export", tags=["数据导出"])
@@ -217,12 +218,8 @@ def export_students(
     ctx: ToolContext = Depends(require_teacher),
 ) -> Any:
     """导出班级学生档案：默认全字段，可用 fields 只挑想要的那几列。"""
-    try:
+    with http_errors(value_status=422):
         tools._require_class(ctx, class_name, "export_students")
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
 
     term_used = tools._resolve_term(ctx, term)
     records = _student_records(ctx, class_name, term_used, level)
@@ -311,12 +308,8 @@ def export_grades(
     选了字段就不再附「个人汇总」sheet——勾了几列却多出一张八列汇总，
     等于没尊重用户的选择。
     """
-    try:
+    with http_errors(value_status=422):
         tools._require_class(ctx, class_name, "export_grades")
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
 
     term_used = tools._resolve_term(ctx, term)
     raw = tools._query(
@@ -380,12 +373,8 @@ def export_student_grades(
     ctx: ToolContext = Depends(require_teacher),
 ) -> Any:
     """教师导出某一名学生的完整成绩单（默认跨全部学期，可只挑字段）。"""
-    try:
+    with http_errors(value_status=404):
         stu = tools._fetch_student(ctx, student_no, "export_student_grades")
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
 
     raw = _one_student_grades(ctx, str(stu["student_no"]), term)
     recs = _grade_values(raw)
@@ -419,10 +408,8 @@ def export_my_grades(
     ctx: ToolContext = Depends(require_student),
 ) -> Any:
     """学生导出自己的成绩单：学号只来自 JWT，不接受任何入参指定他人。"""
-    try:
+    with http_errors():
         stu = tools._resolve_self(ctx, "export_my_grades")
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
 
     raw = _one_student_grades(ctx, str(stu["student_no"]), term)
     recs = _grade_values(raw)

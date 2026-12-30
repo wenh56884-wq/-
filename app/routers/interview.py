@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import inspect
 import json
 import os
@@ -21,10 +22,11 @@ from agents import interviewer
 from agents import llm as llm_client
 from app.audit import audit_event
 from app.auth import get_current_ctx, require_student
-from app.config import get_settings
+from app.db_common import fetch_all, fetch_one, mysql_conn
 from engine import question_bank as qbank
 from engine.interview import (
     INTERVIEW_ENGINE_VERSION,
+    MODE_LABELS,
     QUESTION_TYPES,
     aggregate,
     build_outline,
@@ -33,36 +35,15 @@ from engine.interview import (
     dimension_scores,
     gap_list,
     improvement_plan,
+    normalize_mode,
     parse_resume as parse_resume_engine,
     rubric_from_bank,
     rubric_of,
     score_answer,
 )
-from engine.interview_probe import probe_plan, should_probe
+from engine.interview_probe import probe_plan, probe_thresholds, should_probe
 from engine.recommend import clean_skill_tags
 from agents.tools import ToolContext
-
-# 模式契约：引擎提供 MODE_LABELS / normalize_mode；并行改造未落地时按同一契约兜底，
-# 不让路由 import 失败，引擎签到位后自动改用引擎版本。
-try:
-    from engine.interview import MODE_LABELS, normalize_mode
-except ImportError:  # pragma: no cover - 仅引擎未落地期间生效
-    MODE_LABELS = {"easy": "轻松模式", "standard": "标准模式", "stress": "压力模式"}
-
-    def normalize_mode(value: str | None) -> str:
-        text = str(value or "").strip().lower()
-        if text in MODE_LABELS:
-            return text
-        if text in {"轻松", "简单", "easy_mode"} or "轻松" in text or "easy" in text:
-            return "easy"
-        if text in {"压力", "hard", "stress_mode"} or "压力" in text or "stress" in text:
-            return "stress"
-        return "standard"
-
-try:
-    from engine.interview_probe import probe_thresholds
-except ImportError:  # pragma: no cover - 引擎未提供 mode 阈值时沿用引擎现有判定
-    probe_thresholds = None
 
 router = APIRouter(prefix="/interview", tags=["interview"])
 
@@ -164,16 +145,11 @@ def _should_probe_for_mode(item: dict[str, Any] | None, answer: str | None,
 
 
 def _conn() -> pymysql.connections.Connection:
-    s = get_settings()
-    return pymysql.connect(host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-                           password=s.mysql_password, database=s.mysql_db,
-                           charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
+    return mysql_conn()
 
 
-def _one(cur, sql: str, params: tuple) -> dict[str, Any] | None:
-    cur.execute(sql, params)
-    row = cur.fetchone()
-    return dict(row) if row else None
+def _one(cur: Any, sql: str, params: tuple) -> dict[str, Any] | None:
+    return fetch_one(cur, sql, params)
 
 
 # ----------------------------------------------------------------
@@ -258,9 +234,8 @@ def _load_resume(cur, resume_id: int, tenant_id: int) -> dict[str, Any] | None:
     return r
 
 
-def _rows(cur, sql: str, params: tuple) -> list[dict[str, Any]]:
-    cur.execute(sql, params)
-    return [dict(r) for r in cur.fetchall()]
+def _rows(cur: Any, sql: str, params: tuple) -> list[dict[str, Any]]:
+    return fetch_all(cur, sql, params)
 
 
 def _close_stale_ongoing(cur, tenant_id: int, student_id: int) -> int:
@@ -450,8 +425,7 @@ def _save_resume(cur, ctx: ToolContext, source: str, parsed: dict[str, Any],
 def resume_save(inp: ResumeIn, ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
     parsed = {"self": inp.self_eval, "intent": inp.intent, "raw_text": inp.raw_text,
               "educations": inp.educations, "skills": inp.skills, "experiences": inp.experiences}
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             rid = _save_resume(cur, ctx, "questionnaire", parsed, None)
         conn.commit()
@@ -459,23 +433,23 @@ def resume_save(inp: ResumeIn, ctx: ToolContext = Depends(require_student)) -> d
                     actor_id=ctx.student_id, action="resume.save",
                     target=str(rid), detail={"source": "questionnaire"})
         return {"resume_id": rid}
-    finally:
-        conn.close()
+
+
+def _active_resume_id(cur: Any, ctx: ToolContext) -> int | None:
+    """本人当前生效简历的编号；没有则 None。租户/学生都取登录态。"""
+    row = _one(cur, "SELECT `编号` FROM `简历` WHERE `租户编号`=%s AND `学生编号`=%s AND `状态`='active'"
+                    " ORDER BY `版本号` DESC LIMIT 1", (ctx.tenant_id, ctx.student_id))
+    return int(row["编号"]) if row else None
 
 
 @router.get("/resume/me")
 def resume_me(ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT `编号` FROM `简历` WHERE `租户编号`=%s AND `学生编号`=%s AND `状态`='active'"
-                        " ORDER BY `版本号` DESC LIMIT 1", (ctx.tenant_id, ctx.student_id))
-            row = cur.fetchone()
-            if not row:
+            resume_id = _active_resume_id(cur, ctx)
+            if resume_id is None:
                 return {"resume": None}
-            return {"resume": _load_resume(cur, int(row["编号"]), ctx.tenant_id)}
-    finally:
-        conn.close()
+            return {"resume": _load_resume(cur, resume_id, ctx.tenant_id)}
 
 
 # ----------------------------------------------------------------
@@ -574,8 +548,7 @@ def job_candidates(keyword: str | None = None, city: str | None = None,
         order = " ORDER BY industry_key ASC, `编号` ASC"
         params_count = list(params)
 
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS c" + base + where, tuple(params_count))
             total = int((cur.fetchone() or {}).get("c") or 0)
@@ -585,15 +558,12 @@ def job_candidates(keyword: str | None = None, city: str | None = None,
             r["skill_tags"] = clean_skill_tags(r.get("skill_tags"))
             r["pool"] = pool
         return {"pool": pool, "total": total, "offset": offset, "limit": limit, "items": rows}
-    finally:
-        conn.close()
 
 
 @router.get("/jobs/facets")
 def job_facets(ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
     """岗位选择器的筛选项：行业与城市分布（按岗位数降序）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS c FROM `岗位`")
             total = int((cur.fetchone() or {}).get("c") or 0)
@@ -606,30 +576,23 @@ def job_facets(ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
                         " GROUP BY `城市` ORDER BY cnt DESC, name ASC")
             cities = [{"name": r["name"], "count": int(r["cnt"])} for r in cur.fetchall()]
         return {"total": total, "industries": industries, "cities": cities}
-    finally:
-        conn.close()
 
 
 @router.get("/resume/diagnosis")
 def resume_diagnosis(job_id: int | None = None, job_pool: str | None = None,
                      ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT `编号` FROM `简历` WHERE `租户编号`=%s AND `学生编号`=%s AND `状态`='active'"
-                        " ORDER BY `版本号` DESC LIMIT 1", (ctx.tenant_id, ctx.student_id))
-            row = cur.fetchone()
-            if not row:
+            resume_id = _active_resume_id(cur, ctx)
+            if resume_id is None:
                 raise HTTPException(404, "还没有简历：请先上传或问卷自填")
-            resume = _load_resume(cur, int(row["编号"]), ctx.tenant_id)
+            resume = _load_resume(cur, resume_id, ctx.tenant_id)
             job = _load_job(cur, job_id, job_pool) if job_id else None
         result = diagnose(resume, job)
         audit_event(tenant_id=ctx.tenant_id, actor_type="student",
                     actor_id=ctx.student_id, action="resume.diagnosis",
                     target=str(row["编号"]), detail={"job_id": job_id, "issues": len(result["issues"])})
         return result
-    finally:
-        conn.close()
 
 
 # ----------------------------------------------------------------
@@ -648,8 +611,7 @@ class StartIn(BaseModel):
 def interview_start(inp: StartIn, ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
     max_rounds = max(3, min(int(inp.max_rounds or 6), 8))
     mode = _safe_mode(inp.mode)
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             # 开新面试前先收口本人超时未答完的场次，避免 ongoing 脏数据堆积
             _close_stale_ongoing(cur, ctx.tenant_id, ctx.student_id or 0)
@@ -738,8 +700,6 @@ def interview_start(inp: StartIn, ctx: ToolContext = Depends(require_student)) -
                 "question": q["question"], "source": q.get("source"),
                 "mode": mode, "mode_label": _mode_label(mode),
                 "personalized": personalized}
-    finally:
-        conn.close()
 
 
 class AnswerIn(BaseModel):
@@ -835,8 +795,7 @@ def _dims_of_item(item: Mapping[str, Any] | None) -> dict[str, Any] | None:
 @router.post("/{sid}/answer")
 def interview_answer(sid: int, inp: AnswerIn,
                      ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             sess = _one(cur, "SELECT * FROM `面试会话` WHERE `编号`=%s AND `租户编号`=%s FOR UPDATE",
                         (sid, ctx.tenant_id))
@@ -900,8 +859,6 @@ def interview_answer(sid: int, inp: AnswerIn,
             else:
                 cur.execute("UPDATE `面试会话` SET `当前轮次`=%s WHERE `编号`=%s", (nxt, sid))
         conn.commit()
-    finally:
-        conn.close()
 
     # 还有下一题 → 返回问题；否则收卷出报告
     if nxt < len(outline):
@@ -919,22 +876,39 @@ def interview_answer(sid: int, inp: AnswerIn,
     return final
 
 
+def _evaluation_context(cur: Any, sid: int, ctx: ToolContext, *,
+                        owned_only: bool) -> dict[str, Any]:
+    """装配一场面试的评估上下文：提纲 / 问答 / 简历 / 岗位快照 / 证据集。
+
+    收卷与历史报告共用，保证两处的评分口径与证据集完全一致；
+    owned_only=False 时沿用收卷路径的既有语义（调用方已完成归属校验）。
+    """
+    if owned_only:
+        sess = _one(cur, "SELECT * FROM `面试会话` WHERE `编号`=%s AND `租户编号`=%s",
+                    (sid, ctx.tenant_id))
+        if not sess or int(sess["学生编号"]) != int(ctx.student_id or 0):
+            raise HTTPException(404, "会话不存在或不属于本人")
+    else:
+        sess = _one(cur, "SELECT * FROM `面试会话` WHERE `编号`=%s", (sid,))
+    outline = json.loads(sess["提纲"] or "[]")
+    answers = _rows(cur, "SELECT * FROM `面试问答` WHERE `会话编号`=%s ORDER BY `轮次`", (sid,))
+    resume = _load_resume(cur, int(sess["简历编号"]), ctx.tenant_id)
+    job_snapshot = json.loads(sess["岗位要求快照"] or "null") or {}
+    job = {"title": job_snapshot.get("title"), "skill_tags": job_snapshot.get("skill_tags") or [],
+           "education": job_snapshot.get("education")}
+    evidence = _evidence(resume, job_snapshot)
+    return {"sess": sess, "outline": outline, "answers": answers, "resume": resume,
+            "job_snapshot": job_snapshot, "job": job, "evidence": evidence}
+
+
 def _finish(sid: int, ctx: ToolContext) -> dict[str, Any]:
     """收卷：引擎汇总总分/差距 → 结构化评估 + 报告落库。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            sess = _one(cur, "SELECT * FROM `面试会话` WHERE `编号`=%s", (sid,))
-            outline = json.loads(sess["提纲"] or "[]")
-            answers = _rows(cur, "SELECT * FROM `面试问答` WHERE `会话编号`=%s ORDER BY `轮次`", (sid,))
             # 注意：简历必须在游标存活期内加载（pymysql 的 with 退出即关游标）
-            resume = _load_resume(cur, int(sess["简历编号"]), ctx.tenant_id)
-        job_snapshot = json.loads(sess["岗位要求快照"] or "null") or {}
-        job = {"title": job_snapshot.get("title"), "skill_tags": job_snapshot.get("skill_tags") or [],
-               "education": job_snapshot.get("education")}
-        # 与答题时同一证据集，否则报告分会和逐题落库分不一致
-        evidence = _evidence(resume, job_snapshot)
-        evaluation = _build_evaluation(outline, answers, evidence, job, resume)
+            bundle = _evaluation_context(cur, sid, ctx, owned_only=False)
+        evaluation = _build_evaluation(bundle["outline"], bundle["answers"], bundle["evidence"],
+                                       bundle["job"], bundle["resume"])
         report = _finalize_report(evaluation)
         gaps = evaluation["gaps"]
 
@@ -947,15 +921,13 @@ def _finish(sid: int, ctx: ToolContext) -> dict[str, Any]:
         audit_event(tenant_id=ctx.tenant_id, actor_type="student",
                     actor_id=ctx.student_id, action="interview.finish",
                     target=str(sid), detail={"total": evaluation["total"], "gaps": len(gaps)})
-    finally:
-        conn.close()
-    return {"round_done": len(outline),
+    return {"round_done": len(bundle["outline"]),
             "score": evaluation["per_question"][-1]["score"] if evaluation["per_question"] else None,
             "finished": True, "total": evaluation["total"], "probes": evaluation["probes"],
             "report": report, "gaps": gaps,
             "evaluation": evaluation,
             "items": evaluation["per_question"],
-            "sources": [_source_row(o) for o in outline]}
+            "sources": [_source_row(o) for o in bundle["outline"]]}
 
 
 def _build_evaluation(outline: list[dict[str, Any]], answers: list[dict[str, Any]],
@@ -1032,8 +1004,7 @@ def _build_evaluation(outline: list[dict[str, Any]], answers: list[dict[str, Any
 @router.post("/{sid}/abandon")
 def interview_abandon(sid: int, ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
     """中途退出：把本人进行中的场次收口为 abandoned；重复调用幂等。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             sess = _one(cur, "SELECT `租户编号`,`学生编号`,`状态` FROM `面试会话` WHERE `编号`=%s", (sid,))
             if not sess:
@@ -1052,36 +1023,22 @@ def interview_abandon(sid: int, ctx: ToolContext = Depends(require_student)) -> 
         audit_event(tenant_id=ctx.tenant_id, actor_type="student",
                     actor_id=ctx.student_id, action="interview.abandon", target=str(sid))
         return {"status": "abandoned"}
-    finally:
-        conn.close()
 
 
 @router.get("/{sid}/evaluation")
 def interview_evaluation(sid: int, ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
     """历史场次的结构化评估报告：与收卷同一引擎重算（确定性，结果一致）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            sess = _one(cur, "SELECT * FROM `面试会话` WHERE `编号`=%s AND `租户编号`=%s",
-                        (sid, ctx.tenant_id))
-            if not sess or int(sess["学生编号"]) != int(ctx.student_id or 0):
-                raise HTTPException(404, "会话不存在或不属于本人")
-            if sess["状态"] != "finished":
-                raise HTTPException(409, "该场面试还没答完，没有评估报告")
-            outline = json.loads(sess["提纲"] or "[]")
-            answers = _rows(cur, "SELECT * FROM `面试问答` WHERE `会话编号`=%s ORDER BY `轮次`", (sid,))
-            resume = _load_resume(cur, int(sess["简历编号"]), ctx.tenant_id)
-        job_snapshot = json.loads(sess["岗位要求快照"] or "null") or {}
-        job = {"title": job_snapshot.get("title"), "skill_tags": job_snapshot.get("skill_tags") or [],
-               "education": job_snapshot.get("education")}
-        evidence = _evidence(resume, job_snapshot)
-        evaluation = _build_evaluation(outline, answers, evidence, job, resume)
+            bundle = _evaluation_context(cur, sid, ctx, owned_only=True)
+        if bundle["sess"]["状态"] != "finished":
+            raise HTTPException(409, "该场面试还没答完，没有评估报告")
+        evaluation = _build_evaluation(bundle["outline"], bundle["answers"], bundle["evidence"],
+                                       bundle["job"], bundle["resume"])
         _finalize_report(evaluation)
-        mode = _snapshot_mode(job_snapshot)
-        return {"session_id": sid, "job_title": sess.get("岗位名称"),
+        mode = _snapshot_mode(bundle["job_snapshot"])
+        return {"session_id": sid, "job_title": bundle["sess"].get("岗位名称"),
                 "mode": mode, "mode_label": _mode_label(mode), "evaluation": evaluation}
-    finally:
-        conn.close()
 
 
 def _source_row(q: Mapping[str, Any]) -> dict[str, Any]:
@@ -1132,8 +1089,7 @@ def bank_browse(family: str = "", qtype: str = "", q: str = "",
 
 @router.get("/{sid}")
 def interview_detail(sid: int, ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             # 拉取面试状态前先收口本人超时场次；已超时的一条会按 abandoned 返回
             _close_stale_ongoing(cur, ctx.tenant_id, ctx.student_id or 0)
@@ -1149,14 +1105,11 @@ def interview_detail(sid: int, ctx: ToolContext = Depends(require_student)) -> d
                   "mode": mode, "mode_label": _mode_label(mode)}
         conn.commit()
         return result
-    finally:
-        conn.close()
 
 
 @router.get("/history/me")
 def interview_history(ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             _close_stale_ongoing(cur, ctx.tenant_id, ctx.student_id or 0)
             conn.commit()
@@ -1165,5 +1118,3 @@ def interview_history(ctx: ToolContext = Depends(require_student)) -> dict[str, 
                          (ctx.tenant_id, ctx.student_id))
         conn.commit()
         return {"total": len(rows), "items": rows}
-    finally:
-        conn.close()

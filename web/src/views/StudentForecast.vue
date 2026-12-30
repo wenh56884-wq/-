@@ -148,6 +148,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import echarts from '../utils/echarts'
 import http from '../api/http'
 import StatePanel from '../components/common/StatePanel.vue'
+import { pctEm as pct } from './shared/format'
+import { levelType } from './shared/warningLevel'
 
 const loading = ref(false)
 const tip = ref('')
@@ -167,13 +169,6 @@ function trendType(t) {
   return 'info'
 }
 
-function levelType(l) {
-  if (l === 'red') return 'danger'
-  if (l === 'orange' || l === 'yellow') return 'warning'
-  if (l === 'none') return 'success'
-  return 'info'
-}
-
 function levelText(l) {
   const map = {
     red: '红色预警', orange: '橙色预警', yellow: '黄色预警',
@@ -186,10 +181,6 @@ function riskType(r) {
   if (r === '高') return 'danger'
   if (r === '中') return 'warning'
   return 'info'
-}
-
-function pct(v) {
-  return v === null || v === undefined ? '—' : (Number(v) * 100).toFixed(1) + '%'
 }
 
 function renderTrajectory() {

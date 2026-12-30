@@ -8,7 +8,9 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
+import time
 from collections.abc import Iterator
 from typing import Any, Mapping
 
@@ -16,7 +18,7 @@ import pymysql
 
 from agents import graph
 from agents.tools import ToolContext
-from app.config import get_settings
+from app.db_common import actor_id, mysql_conn
 
 RECENT_TURNS = 8          # 直接带进上下文的最近轮数
 SUMMARY_TRIGGER = 12      # 超过这么多条消息就开始拼摘要
@@ -56,32 +58,16 @@ def check_quota(ctx: ToolContext) -> dict[str, int]:
 
 
 def _conn() -> pymysql.connections.Connection:
-    s = get_settings()
-    return pymysql.connect(host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-                           password=s.mysql_password, database=s.mysql_db,
-                           charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
+    return mysql_conn()
 
 
 def _actor(ctx: ToolContext) -> int:
-    return int((ctx.teacher_id if ctx.actor_type == "teacher" else ctx.student_id) or 0)
-
-
-def _json_list(raw: Any) -> list:
-    if isinstance(raw, list):
-        return raw
-    if not raw:
-        return []
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, list) else []
-    except (TypeError, ValueError):
-        return []
+    return actor_id(ctx)
 
 
 def ensure_session(ctx: ToolContext, session_id: int | None, title: str) -> int:
     """取本人会话；session_id 不属于本人一律新建（越权不报错、也不复用别人会话）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             if session_id:
                 cur.execute("SELECT `编号` FROM `对话会话` WHERE `编号`=%s AND `租户编号`=%s"
@@ -96,14 +82,11 @@ def ensure_session(ctx: ToolContext, session_id: int | None, title: str) -> int:
             sid = int(cur.lastrowid)
         conn.commit()
         return sid
-    finally:
-        conn.close()
 
 
 def load_history(ctx: ToolContext, session_id: int) -> tuple[list[dict[str, str]], str]:
     """取最近若干轮 + 摘要。返回 (turns, summary)。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT `摘要` FROM `对话会话` WHERE `编号`=%s AND `租户编号`=%s",
                         (session_id, ctx.tenant_id))
@@ -114,14 +97,11 @@ def load_history(ctx: ToolContext, session_id: int) -> tuple[list[dict[str, str]
             rows = list(cur.fetchall())[::-1]
         turns = [{"role": r["角色"], "text": str(r["内容"])[:500]} for r in rows]
         return turns, summary
-    finally:
-        conn.close()
 
 
 def _build_summary(ctx: ToolContext, session_id: int) -> str:
     """规则摘要：只复述用户问过什么，不解释、不补充，避免摘要引入幻觉。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT `内容` FROM `对话消息` WHERE `会话编号`=%s AND `角色`='user'"
                         " ORDER BY `编号`", (session_id,))
@@ -132,22 +112,17 @@ def _build_summary(ctx: ToolContext, session_id: int) -> str:
         tail = asks[-1][:80] if len(asks) > 2 else ""
         return (f"本会话共 {len(asks)} 个提问；早期问的是：{head}"
                 + (f"；最近问的是：{tail}" if tail else ""))[:900]
-    finally:
-        conn.close()
 
 
 def last_tool(ctx: ToolContext, session_id: int) -> str | None:
     """上一轮用的能力：追问「那超标了怎么办」时沿用同一能力，不贸然切回校园数据。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT `工具` FROM `对话消息` WHERE `会话编号`=%s"
                         " AND `角色`='assistant' AND `工具` IS NOT NULL AND `工具`<>''"
                         " ORDER BY `编号` DESC LIMIT 1", (session_id,))
             row = cur.fetchone()
         return str(row["工具"]) if row else None
-    finally:
-        conn.close()
 
 
 def persist_turn(ctx: ToolContext, session_id: int, query: str, result: Mapping[str, Any],
@@ -188,8 +163,6 @@ def handle(ctx: ToolContext, query: str, term: str | None,
            session_id: int | None, client_history: Any = None,
            deep_thinking: bool = False) -> dict[str, Any]:
     """一次完整对话：定会话 → 取上下文 → 跑图 → 落库。"""
-    import time
-
     check_quota(ctx)
     sid = ensure_session(ctx, session_id, str(query)[:60])
     turns, summary = load_history(ctx, sid)
@@ -197,7 +170,7 @@ def handle(ctx: ToolContext, query: str, term: str | None,
         turns = [{"role": "assistant", "text": f"（此前对话摘要）{summary}"}, *turns]
     if not turns:
         # 没有服务端历史时，退回前端传的最近几轮（兼容旧调用）
-        turns = [{"role": t.role, "text": t.text} for t in (client_history or [])][-RECENT_TURNS:]
+        turns = _client_turns(client_history)
 
     started = time.time()
     prev_tool = last_tool(ctx, sid)
@@ -224,8 +197,6 @@ def handle_stream(ctx: ToolContext, query: str, term: str | None,
     存储不可用不阻塞回答：定会话/取历史失败时退回前端历史，本轮不留痕；
     回答照常流式给出——与 handle 的容错原则一致。
     """
-    import time
-
     try:
         check_quota(ctx)
     except QuotaExceeded as exc:

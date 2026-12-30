@@ -70,6 +70,9 @@
 <script setup>
 import { computed } from 'vue'
 
+import { avatarStyle } from './panelAvatar'
+import { formatScore as scoreText, initialOf as initial, toNumber } from '../../utils/format'
+
 const props = defineProps({
   data: { type: Object, required: true }
 })
@@ -81,23 +84,12 @@ const DIM_DEFS = [
   { key: 'evidence', label: '证据' }
 ]
 
-const AVATAR_GRADIENT = {
-  tech: 'linear-gradient(135deg, #1d4ed8 0%, #38bdf8 100%)',
-  hr: 'linear-gradient(135deg, #0f766e 0%, #2dd4bf 100%)',
-  pressure: 'linear-gradient(135deg, #b91c1c 0%, #fb923c 100%)'
-}
-
 const jobTitle = computed(() => props.data?.job_title || '模拟面试')
 const dateText = computed(() => props.data?.date || '')
 
-const totalNum = computed(() => {
-  const raw = props.data?.total
-  if (raw === null || raw === undefined || raw === '') return null
-  const n = Number(raw)
-  return Number.isFinite(n) ? n : null
-})
+const totalNum = computed(() => toNumber(props.data?.total))
 
-const totalText = computed(() => (totalNum.value == null ? '—' : totalNum.value.toFixed(1)))
+const totalText = computed(() => scoreText(props.data?.total))
 
 // 后端会给 grade；缺字段时按契约阈值兜底，保证卡片不缺角
 const gradeText = computed(() => {
@@ -225,21 +217,6 @@ function barColor(v) {
   if (v >= 75) return '#34d399'
   if (v >= 60) return '#60a5fa'
   return '#fbbf24'
-}
-
-function avatarStyle(p) {
-  return { background: AVATAR_GRADIENT[p?.id] || 'linear-gradient(135deg, #334155 0%, #64748b 100%)' }
-}
-
-function scoreText(v) {
-  if (v === null || v === undefined || v === '') return '—'
-  const n = Number(v)
-  return Number.isFinite(n) ? n.toFixed(1) : '—'
-}
-
-function initial(p) {
-  const name = String(p?.name || p?.title || '?').trim()
-  return name.charAt(0) || '?'
 }
 </script>
 

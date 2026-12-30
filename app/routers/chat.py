@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import time
 from collections.abc import Iterator, Mapping
@@ -15,7 +16,7 @@ from fastapi.responses import StreamingResponse
 
 from app.audit import audit_event
 from app.auth import get_current_ctx
-from app.config import get_settings
+from app.db_common import actor_id, json_list, mysql_conn
 from app.logging_config import get_logger
 from app.schemas import ChatIn, FeedbackIn
 from engine import kb_store, rag
@@ -28,26 +29,11 @@ logger = get_logger("qihang.chat")
 
 
 def _conn() -> pymysql.connections.Connection:
-    s = get_settings()
-    return pymysql.connect(host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-                           password=s.mysql_password, database=s.mysql_db,
-                           charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
+    return mysql_conn()
 
 
 def _actor(ctx: ToolContext) -> int:
-    return int((ctx.teacher_id if ctx.actor_type == "teacher" else ctx.student_id) or 0)
-
-
-def _json_list(raw: Any) -> list:
-    if isinstance(raw, list):
-        return raw
-    if not raw:
-        return []
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, list) else []
-    except (TypeError, ValueError):
-        return []
+    return actor_id(ctx)
 
 
 _SSE_HEADERS = {
@@ -160,11 +146,8 @@ async def analyze_sources(
     citations: list[dict[str, Any]] = []
     if use_knowledge_base:
         try:
-            conn = _conn()
-            try:
+            with closing(_conn()) as conn:
                 hits = kb_store.search(conn, ctx.tenant_id, query.strip(), top_k=5)
-            finally:
-                conn.close()
             source_blocks.extend(
                 f"【知识库：{h.get('title')} · 第 {h.get('page') or '-'} 页】\n{str(h.get('text') or '')[:5000]}"
                 for h in hits
@@ -273,8 +256,7 @@ def delete_memory(memory_id: int,
 
 @router.get("/sessions")
 def list_sessions(limit: int = 20, ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT `编号` AS id,`标题` AS title,`摘要` AS summary,"
                         "`消息数` AS messages,`创建时间` AS created_at,`最近时间` AS updated_at"
@@ -284,14 +266,11 @@ def list_sessions(limit: int = 20, ctx: ToolContext = Depends(get_current_ctx)) 
                          max(1, min(int(limit), 100))))
             rows = list(cur.fetchall())
         return {"total": len(rows), "items": rows}
-    finally:
-        conn.close()
 
 
 @router.get("/sessions/{sid}")
 def get_session(sid: int, ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT `编号` AS id,`标题` AS title,`摘要` AS summary,`消息数` AS messages"
                         " FROM `对话会话` WHERE `编号`=%s AND `租户编号`=%s AND `角色`=%s"
@@ -304,17 +283,14 @@ def get_session(sid: int, ctx: ToolContext = Depends(get_current_ctx)) -> dict[s
                         " FROM `对话消息` WHERE `会话编号`=%s ORDER BY `编号`", (sid,))
             msgs = list(cur.fetchall())
         for m in msgs:
-            m["citations"] = _json_list(m.get("citations"))
+            m["citations"] = json_list(m.get("citations"))
             m["degraded"] = bool(m.get("degraded"))
         return {"session": sess, "messages": msgs}
-    finally:
-        conn.close()
 
 
 @router.delete("/sessions/{sid}")
 def delete_session(sid: int, ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT `编号` FROM `对话会话` WHERE `编号`=%s AND `租户编号`=%s"
                         " AND `角色`=%s AND `主体编号`=%s",
@@ -325,8 +301,6 @@ def delete_session(sid: int, ctx: ToolContext = Depends(get_current_ctx)) -> dic
             cur.execute("DELETE FROM `对话会话` WHERE `编号`=%s", (sid,))
         conn.commit()
         return {"deleted": sid}
-    finally:
-        conn.close()
 
 
 @router.post("/feedback")
@@ -405,8 +379,7 @@ def capabilities(ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
     from agents import brain
 
     memory_rows = 0
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS docs, COALESCE(SUM(`分块数`),0) AS chunks"
                         " FROM `知识库文档` WHERE `租户编号`=%s AND `状态`='ready'",
@@ -423,8 +396,6 @@ def capabilities(ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
                 memory_rows = int((cur.fetchone() or {}).get("n") or 0)
             except pymysql.MySQLError:
                 memory_rows = 0
-    finally:
-        conn.close()
 
     configured = web_engine.configured()
     brain_info = brain.describe()

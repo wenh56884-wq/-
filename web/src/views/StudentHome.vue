@@ -621,7 +621,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 
@@ -632,22 +632,19 @@ import StatePanel from '../components/common/StatePanel.vue'
 import CountNumber from '../components/CountNumber.vue'
 import FreshmanGuide, { guideStorageKey } from '../components/FreshmanGuide.vue'
 import RouteHero from '../components/brand/RouteHero.vue'
+import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { useClock } from '../composables/useSystemStatus'
-import { useReveal } from '../composables/useReveal'
+import { askAI } from './shared/askAi'
+import { numHyphen, pctHyphen } from './shared/format'
+import { usePageReveal } from './shared/pageReveal'
+import { levelType } from './shared/warningLevel'
 
-const pageRoot = ref(null)
-const { refresh } = useReveal(pageRoot)
-
-function queueReveal() {
-  nextTick(refresh)
-}
+const { pageRoot, queueReveal } = usePageReveal()
 
 const LEVEL_TEXT = { red: '红色预警', orange: '橙色预警', yellow: '黄色预警', none: '正常', unknown: '数据不足' }
-const LEVEL_TYPE = { red: 'danger', orange: 'warning', yellow: 'warning', none: 'success', unknown: 'info' }
 
 const autoRefresh = ref(false)
 const lastLoadAt = ref(null)
-let timer = null
 const clock = useClock()
 
 const term = ref('2025-2026-2')
@@ -783,10 +780,6 @@ function goWarning() {
   node?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
 }
 
-function askAI(question) {
-  window.dispatchEvent(new CustomEvent('qh:ask-ai', { detail: { question } }))
-}
-
 const directionSourceText = computed(() => {
   const map = { 'profile.interest': '来自画像兴趣', intent: '由目标推导', none: '待补充' }
   return map[guide.value?.direction?.source] || '待补充'
@@ -801,18 +794,12 @@ function levelText(level) {
   return LEVEL_TEXT[level] || level || '-'
 }
 
-function levelType(level) {
-  return LEVEL_TYPE[level] || 'info'
-}
-
 function metric(key) {
-  const value = warning.value?.metrics?.[key]
-  return value === null || value === undefined ? '-' : value
+  return numHyphen(warning.value?.metrics?.[key])
 }
 
 function metricRate(key) {
-  const value = warning.value?.metrics?.[key]
-  return value === null || value === undefined ? '-' : `${(Number(value) * 100).toFixed(1)}%`
+  return pctHyphen(warning.value?.metrics?.[key])
 }
 
 function fmtScore(score) {
@@ -994,10 +981,7 @@ async function reloadAll() {
   queueReveal()
 }
 
-watch(autoRefresh, (on) => {
-  if (timer) clearInterval(timer)
-  timer = on ? setInterval(reloadAll, 30000) : null
-})
+useAutoRefresh(autoRefresh, reloadAll)
 
 onMounted(async () => {
   queueReveal()
@@ -1008,7 +992,6 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
   if (noticeTimer) clearInterval(noticeTimer)
 })
 </script>

@@ -364,6 +364,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 
 import http from '../api/http'
 import { decodeEntities } from '../utils/text'
+import { usePager } from './shared/pager'
 
 const EXAM_TYPE_TAG = { civil: 'danger', institution: 'warning', postgraduate: 'success' }
 
@@ -376,8 +377,8 @@ const includeClosed = ref(false)
 const loading = ref(false)
 const items = ref([])
 const total = ref(0)
-const page = ref(1)
 const pageSize = 20
+const { page, reload, onPage } = usePager(loadList)
 
 const stats = ref([])
 const lastSuccess = ref('')
@@ -487,11 +488,6 @@ async function loadList() {
   }
 }
 
-function reload() {
-  page.value = 1
-  loadList()
-}
-
 // 筛选条件一次性归零（「只看在招 / 含已截止」两个开关一起复位，避免留下隐性过滤）
 function resetFilter() {
   examType.value = ''
@@ -505,11 +501,6 @@ function resetFilter() {
 function pickType(t) {
   examType.value = examType.value === t ? '' : t
   reload()
-}
-
-function onPage(p) {
-  page.value = p
-  loadList()
 }
 
 async function openDetail(it) {

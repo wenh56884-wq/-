@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from datetime import datetime
 from typing import Any, Mapping, Sequence
@@ -17,11 +18,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from agents.tools import ToolContext
 from app.audit import RequestTimer, audit_event
 from app.auth import require_enterprise
+from app.db_common import mysql_conn
 from engine import candidate_search, recommend
 
 # 伪造身份字段黑名单：身份只来自 JWT，出现在查询串一律 422（铁律 2，契约 §4/§11）
-_FORGED_IDENTITY_KEYS = frozenset(
-    ("tenant_id", "enterprise_id", "teacher_id", "student_id", "student_no"))
+_FORGED_IDENTITY_KEYS = frozenset({
+    "tenant_id", "enterprise_id", "teacher_id", "student_id", "student_no",
+    "租户编号", "企业编号", "教师编号", "学生编号", "学号", "工号",
+})
 
 
 def _reject_forged_identity(request: Request,
@@ -81,16 +85,6 @@ class ContactIn(_StrictModel):
     message: str = Field(min_length=1, max_length=500, description="企业联系说明")
 
 
-# ----------------------------------------------------------------
-# GET 查询的身份闸门：写接口靠 extra="forbid" 挡住伪造身份字段，GET 没有请求体，
-# 只能显式扫描 query——出现身份字段即 422（铁律 2，契约 §4），绝不静默忽略
-# ----------------------------------------------------------------
-_FORGED_IDENTITY_KEYS = frozenset({
-    "tenant_id", "enterprise_id", "teacher_id", "student_id", "student_no",
-    "租户编号", "企业编号", "教师编号", "学生编号", "学号", "工号",
-})
-
-
 def require_enterprise_query(
     request: Request,
     ctx: ToolContext = Depends(require_enterprise),
@@ -109,15 +103,8 @@ def require_enterprise_query(
 # ----------------------------------------------------------------
 # 基础设施：连接、审计、序列化
 # ----------------------------------------------------------------
-def _conn():
-    from app.config import get_settings
-
-    s = get_settings()
-    return pymysql.connect(
-        host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-        password=s.mysql_password, database=s.mysql_db, charset="utf8mb4",
-        cursorclass=pymysql.cursors.DictCursor,
-    )
+def _conn() -> pymysql.connections.Connection:
+    return mysql_conn()
 
 
 def _audit(ctx: ToolContext, request: Request, action: str, target: str = "",
@@ -161,8 +148,7 @@ def _latest_term(school_tenant_ids: Sequence[int]) -> str:
     if not ids:
         return ""
     placeholders = ", ".join(["%s"] * len(ids))
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT sc.`学期` AS term FROM `成绩` sc "
@@ -172,15 +158,12 @@ def _latest_term(school_tenant_ids: Sequence[int]) -> str:
                 tuple(ids),
             )
             row = cur.fetchone()
-    finally:
-        conn.close()
     return str(row["term"]) if row and row.get("term") else ""
 
 
 def _fetch_job(ctx: ToolContext, job_id: int) -> dict[str, Any]:
     """读本企业岗位：租户过滤来自 JWT；跨租户/不存在一律 404。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT `编号` AS job_id, `岗位名称` AS title, `状态` AS status, "
@@ -189,8 +172,6 @@ def _fetch_job(ctx: ToolContext, job_id: int) -> dict[str, Any]:
                 (int(job_id), ctx.tenant_id),
             )
             row = cur.fetchone()
-    finally:
-        conn.close()
     if not row:
         raise HTTPException(status_code=404, detail="岗位不存在或不属于当前企业")
     return dict(row)
@@ -198,8 +179,7 @@ def _fetch_job(ctx: ToolContext, job_id: int) -> dict[str, Any]:
 
 def _fetch_grant(ctx: ToolContext, candidate_key: str) -> dict[str, Any]:
     """候选人键 + 企业租户 + 有效授权三重校验（契约 §4/§7.3）；JOIN 学生绑定归属。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT g.`编号` AS grant_id, g.`授权级别` AS grant_level, "
@@ -213,8 +193,6 @@ def _fetch_grant(ctx: ToolContext, candidate_key: str) -> dict[str, Any]:
                 (candidate_key, ctx.tenant_id),
             )
             row = cur.fetchone()
-    finally:
-        conn.close()
     if not row:
         raise HTTPException(status_code=404, detail="候选人不存在或授权已失效")
     return dict(row)
@@ -320,8 +298,7 @@ def list_jobs(request: Request,
         if status:
             where += " AND `状态` = %s"
             params.append(status)
-        conn = _conn()
-        try:
+        with closing(_conn()) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     f"SELECT COUNT(*) AS total FROM `企业岗位` WHERE {where}",
@@ -336,8 +313,6 @@ def list_jobs(request: Request,
                     tuple(params) + (page_size, (page - 1) * page_size),
                 )
                 rows = [dict(r) for r in cur.fetchall()]
-        finally:
-            conn.close()
         # parsed_jd 与 parse/create 同形状：七字段视图 + engine_version/warnings 平级，
         # 不把库里的完整解析结果整包吐出去（契约 §5.2）
         items: list[dict[str, Any]] = []
@@ -530,6 +505,17 @@ _CONTACT_NOTES = {
 }
 
 
+_CONTACT_SELECT_SQL = (
+    "SELECT c.`编号` AS request_id, c.`企业岗位编号` AS job_id, "
+    "       c.`状态` AS status, c.`创建时间` AS created_at, "
+    "       c.`处理时间` AS handled_at, "
+    "       g.`候选人键` AS candidate_key "
+    "FROM `候选人联系记录` c "
+    "JOIN `候选人授权` g ON g.`编号` = c.`候选人授权编号` "
+    "  AND g.`企业租户编号` = c.`企业租户编号` "
+)
+
+
 def _contact_view(row: Mapping[str, Any]) -> dict[str, Any]:
     """联系记录对外视图：仅状态/时间/资源 ID，不含留言与学生任何个人信息。"""
     return {
@@ -561,13 +547,10 @@ def _fetch_contact_rows(
         sql += " AND `企业岗位编号` = %s"
         params.append(int(job_id))
     sql += " ORDER BY `创建时间` DESC, `编号` DESC"
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(sql, tuple(params))
             rows = [dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
     return rows
 
 
@@ -614,23 +597,14 @@ def contact_request_status(
 ) -> dict[str, Any]:
     """按请求 ID 回查联系状态：限定本企业租户，跨租户/不存在统一 404。"""
     with RequestTimer() as timer:
-        conn = _conn()
-        try:
+        with closing(_conn()) as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT c.`编号` AS request_id, c.`企业岗位编号` AS job_id, "
-                    "       c.`状态` AS status, c.`创建时间` AS created_at, "
-                    "       c.`处理时间` AS handled_at, "
-                    "       g.`候选人键` AS candidate_key "
-                    "FROM `候选人联系记录` c "
-                    "JOIN `候选人授权` g ON g.`编号` = c.`候选人授权编号` "
-                    "  AND g.`企业租户编号` = c.`企业租户编号` "
-                    "WHERE c.`编号` = %s AND c.`企业租户编号` = %s LIMIT 1",
+                    _CONTACT_SELECT_SQL
+                    + "WHERE c.`编号` = %s AND c.`企业租户编号` = %s LIMIT 1",
                     (int(request_id), ctx.tenant_id),
                 )
                 row = cur.fetchone()
-        finally:
-            conn.close()
         if not row:
             raise HTTPException(status_code=404, detail="联系请求不存在或无权查看")
         view = _contact_view(row)
@@ -668,24 +642,15 @@ def list_contact_records(
         if status:
             where += " AND c.`状态` = %s"
             params.append(status)
-        conn = _conn()
-        try:
+        with closing(_conn()) as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT c.`编号` AS request_id, c.`企业岗位编号` AS job_id, "
-                    "       c.`状态` AS status, c.`创建时间` AS created_at, "
-                    "       c.`处理时间` AS handled_at, "
-                    "       g.`候选人键` AS candidate_key "
-                    "FROM `候选人联系记录` c "
-                    "JOIN `候选人授权` g ON g.`编号` = c.`候选人授权编号` "
-                    "  AND g.`企业租户编号` = c.`企业租户编号` "
-                    f"WHERE {where} "
+                    _CONTACT_SELECT_SQL
+                    + f"WHERE {where} "
                     "ORDER BY c.`创建时间` DESC, c.`编号` DESC LIMIT %s",
                     tuple(params) + (limit,),
                 )
                 rows = [dict(r) for r in cur.fetchall()]
-        finally:
-            conn.close()
         items = [
             {**_contact_view(row), "candidate_key": str(row.get("candidate_key") or "")}
             for row in rows

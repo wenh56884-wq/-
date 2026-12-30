@@ -11,25 +11,31 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from typing import Any
 
+import pymysql
 from fastapi import APIRouter, HTTPException, Query
+
+from app.db_common import mysql_conn
 
 router = APIRouter(prefix="/job", tags=["岗位"])
 
+_JOB_LIST_FIELDS = (
+    "`编号` AS id, `来源` AS source, `岗位名称` AS title, "
+    "`企业` AS company, `行业` AS industry, `企业规模` AS company_size, "
+    "`城市` AS city, `区县` AS district, `最低薪资` AS salary_min, "
+    "`最高薪资` AS salary_max, `薪资单位` AS salary_unit, "
+    "`薪资月数` AS salary_months, `最低经验` AS exp_min, "
+    "`最高经验` AS exp_max, `学历` AS education, "
+    "`技能标签` AS skill_tags, `福利待遇` AS benefits, "
+)
 
-def _conn():
+
+
+def _conn() -> pymysql.connections.Connection:
     """取 MySQL 连接（DictCursor：按列名取值，避免位置索引写错）。"""
-    import pymysql
-
-    from app.config import get_settings
-
-    s = get_settings()
-    return pymysql.connect(
-        host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-        password=s.mysql_password, database=s.mysql_db, charset="utf8mb4",
-        cursorclass=pymysql.cursors.DictCursor,
-    )
+    return mysql_conn()
 
 
 def _dec(v: Any) -> float | None:
@@ -127,28 +133,19 @@ def list_jobs(
         where.append("(`最高薪资` IS NULL OR `最高薪资` >= %s)")
         params.append(salary_min)
     cond = " AND ".join(where)
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(f"SELECT COUNT(*) AS n FROM `岗位` WHERE {cond}", params)
             total = int(cur.fetchone()["n"])
             cur.execute(
-                "SELECT `编号` AS id, `来源` AS source, `岗位名称` AS title, "
-                "`企业` AS company, `行业` AS industry, `企业规模` AS company_size, "
-                "`城市` AS city, `区县` AS district, `最低薪资` AS salary_min, "
-                "`最高薪资` AS salary_max, `薪资单位` AS salary_unit, "
-                "`薪资月数` AS salary_months, `最低经验` AS exp_min, "
-                "`最高经验` AS exp_max, `学历` AS education, "
-                "`技能标签` AS skill_tags, `福利待遇` AS benefits, "
-                "LEFT(`岗位描述`, 200) AS description, `发布时间` AS published_at "
+                "SELECT " + _JOB_LIST_FIELDS
+                + "LEFT(`岗位描述`, 200) AS description, `发布时间` AS published_at "
                 f"FROM `岗位` WHERE {cond} "
                 "ORDER BY (`发布时间` IS NULL), `发布时间` DESC, `编号` DESC "
                 "LIMIT %s OFFSET %s",
                 [*params, page_size, (page - 1) * page_size],
             )
             rows = [_row_to_dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
 
     return {"total": total, "page": page, "page_size": page_size, "items": rows}
 
@@ -156,24 +153,15 @@ def list_jobs(
 @router.get("/list/{job_id}")
 def get_job(job_id: int) -> dict[str, Any]:
     """单条岗位详情（含完整 JD）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT `编号` AS id, `来源` AS source, `岗位名称` AS title, "
-                "`企业` AS company, `行业` AS industry, `企业规模` AS company_size, "
-                "`城市` AS city, `区县` AS district, `最低薪资` AS salary_min, "
-                "`最高薪资` AS salary_max, `薪资单位` AS salary_unit, "
-                "`薪资月数` AS salary_months, `最低经验` AS exp_min, "
-                "`最高经验` AS exp_max, `学历` AS education, "
-                "`技能标签` AS skill_tags, `福利待遇` AS benefits, "
-                "`岗位描述` AS description, `发布时间` AS published_at "
+                "SELECT " + _JOB_LIST_FIELDS
+                + "`岗位描述` AS description, `发布时间` AS published_at "
                 "FROM `岗位` WHERE `编号` = %s",
                 (job_id,),
             )
             row = cur.fetchone()
-    finally:
-        conn.close()
     if not row:
         raise HTTPException(status_code=404, detail="岗位不存在")
     return _row_to_dict(row, full=True)
@@ -182,8 +170,7 @@ def get_job(job_id: int) -> dict[str, Any]:
 @router.get("/stats")
 def stats() -> dict[str, Any]:
     """岗位总量、在招量、覆盖城市/行业，以及最后一次成功抓取时间。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT COUNT(*) AS n, COUNT(*) AS open_n, "
@@ -205,8 +192,6 @@ def stats() -> dict[str, Any]:
             )
             top_ind = [{"industry": x["industry"], "total": int(x["n"])}
                        for x in cur.fetchall()]
-    finally:
-        conn.close()
     return {
         "total": int(r["n"]),
         "open": int(r["open_n"] or 0),

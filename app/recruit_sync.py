@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import os
 import threading
 from datetime import datetime
@@ -110,16 +111,13 @@ def _stale_targets(interval_seconds: float) -> list[str]:
     try:
         from scripts.sync_recruit import _connect
 
-        conn = _connect()
-        try:
+        with closing(_connect()) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT `目标`, MAX(`运行时间`) FROM `抓取运行日志` "
                     "WHERE `目标` IN (%s,%s,%s,%s) AND `是否成功` = 1 "
                     "GROUP BY `目标`", targets)
                 fresh = {row[0]: row[1] for row in (cur.fetchall() or [])}
-        finally:
-            conn.close()
     except Exception:
         logger.warning("recruit sync freshness check failed", exc_info=True)
         return list(targets)

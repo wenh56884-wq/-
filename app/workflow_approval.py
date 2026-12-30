@@ -9,13 +9,14 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from typing import Any
 
 import pymysql
 
 from app.audit import audit_event
-from app.config import get_settings
+from app.db_common import mysql_conn
 from engine import workflow as wf_engine
 from agents.tools import ToolContext
 
@@ -25,10 +26,7 @@ class ApprovalError(Exception):
 
 
 def _conn() -> pymysql.connections.Connection:
-    s = get_settings()
-    return pymysql.connect(host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-                           password=s.mysql_password, database=s.mysql_db,
-                           charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
+    return mysql_conn()
 
 
 def _json(raw: Any, default: Any) -> Any:
@@ -62,15 +60,12 @@ def _impl_for(ctx: ToolContext) -> dict[str, Any]:
 
 def needs_approval(def_id: int, tenant_id: int) -> bool:
     """该工作流是否需要人工审批（定义上没有这个开关就按「不需要」处理）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT `是否需要审批` FROM `工作流定义`"
                         " WHERE `编号`=%s AND `租户编号`=%s", (def_id, tenant_id))
             row = cur.fetchone()
         return bool(int(row["是否需要审批"] or 0)) if row else False
-    finally:
-        conn.close()
 
 
 def submit_for_approval(ctx: ToolContext, def_id: int, def_name: str,
@@ -81,8 +76,7 @@ def submit_for_approval(ctx: ToolContext, def_id: int, def_name: str,
     steps 会作为**提交时快照**存进运行记录：审批通过后按快照执行，不按定义表的
     最新内容执行——否则提交后有人改了定义，审批的 A 跟跑的 B 就是两回事。
     """
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("INSERT INTO `工作流运行`(`定义编号`,`触发角色`,`触发人编号`,`入参`,"
                         "`状态`,`步骤快照`) VALUES (%s,%s,%s,%s,%s,%s)",
@@ -93,8 +87,6 @@ def submit_for_approval(ctx: ToolContext, def_id: int, def_name: str,
                          json.dumps(steps or [], ensure_ascii=False)))
             run_id = int(cur.lastrowid)
         conn.commit()
-    finally:
-        conn.close()
 
     audit_event(tenant_id=ctx.tenant_id, actor_type=ctx.actor_type,
                 actor_id=ctx.teacher_id or ctx.student_id or 0,
@@ -115,8 +107,7 @@ def submit_for_approval(ctx: ToolContext, def_id: int, def_name: str,
 
 def list_pending(ctx: ToolContext, limit: int = 20) -> dict[str, Any]:
     """本租户待审批的运行（教师视角：谁提交、跑什么、什么时候）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT r.`编号` AS id, d.`名称` AS name, d.`描述` AS description,"
                         " r.`触发角色` AS actor_type, r.`触发人编号` AS actor_id,"
@@ -132,8 +123,6 @@ def list_pending(ctx: ToolContext, limit: int = 20) -> dict[str, Any]:
                         (ctx.tenant_id, wf_engine.STATUS_PENDING,
                          max(1, min(int(limit), 100))))
             rows = list(cur.fetchall())
-    finally:
-        conn.close()
 
     items = []
     for r in rows:
@@ -178,8 +167,7 @@ def _step_brief(steps: list[dict[str, Any]]) -> list[dict[str, str]]:
 
 def list_history(ctx: ToolContext, limit: int = 20) -> dict[str, Any]:
     """本租户最近已处理的审批（教师回查：批了谁、批了什么、结果如何）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT a.`运行编号` AS run_id, a.`动作` AS action, a.`意见` AS comment,"
@@ -197,8 +185,6 @@ def list_history(ctx: ToolContext, limit: int = 20) -> dict[str, Any]:
                 " ORDER BY a.`审批时间` DESC LIMIT %s",
                 (ctx.tenant_id, max(1, min(int(limit), 100))))
             rows = list(cur.fetchall())
-    finally:
-        conn.close()
 
     items = []
     for r in rows:
@@ -224,8 +210,7 @@ def list_history(ctx: ToolContext, limit: int = 20) -> dict[str, Any]:
 
 def _load_pending_run(run_id: int, tenant_id: int) -> dict[str, Any]:
     """取一条仍处 pending 的运行（含定义与租户校验），否则抛 ApprovalError。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT r.`编号` AS run_id, r.`状态` AS status, r.`触发角色` AS actor_type,"
                         " r.`触发人编号` AS actor_id, r.`入参` AS inputs,"
@@ -245,8 +230,6 @@ def _load_pending_run(run_id: int, tenant_id: int) -> dict[str, Any]:
         row["executable_steps"] = snapshot or current
         row["definition_changed"] = bool(snapshot) and snapshot != current
         return row
-    finally:
-        conn.close()
 
 
 def _claim(run_id: int, ctx: ToolContext, action: str,
@@ -260,8 +243,7 @@ def _claim(run_id: int, ctx: ToolContext, action: str,
     """
     claim_status = (wf_engine.STATUS_RUNNING if action == wf_engine.ACTION_APPROVE
                     else wf_engine.STATUS_REJECTED)
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         conn.begin()
         try:
             with conn.cursor() as cur:
@@ -282,14 +264,11 @@ def _claim(run_id: int, ctx: ToolContext, action: str,
         except Exception:                   # 含 rowcount!=1 抛出的 ApprovalError：整体回滚
             conn.rollback()
             raise
-    finally:
-        conn.close()
 
 
 def _finish(run_id: int, result: dict[str, Any], *, executed: bool) -> None:
     """把终态写回运行记录（此刻已抢占成功，只认自己这一次）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             if executed:
                 cur.execute("UPDATE `工作流运行` SET `状态`=%s,`步骤结果`=%s,`错误`=%s,"
@@ -306,8 +285,6 @@ def _finish(run_id: int, result: dict[str, Any], *, executed: bool) -> None:
                             " WHERE `编号`=%s AND `状态`=%s",
                             (run_id, wf_engine.STATUS_REJECTED))
         conn.commit()
-    finally:
-        conn.close()
 
 
 def decide(ctx: ToolContext, run_id: int, action: str,

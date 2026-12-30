@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import threading
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -21,12 +22,17 @@ _lock = threading.Lock()
 _graph_cache: dict[str, Any] = {"graph": None, "built_at": None}
 
 
-def _graph():
+def _rebuild_cache() -> Any:
+    graph = kg.build_graph()
+    _graph_cache["graph"] = graph
+    _graph_cache["built_at"] = datetime.now().isoformat(timespec="seconds")
+    return graph
+
+
+def _graph() -> Any:
     with _lock:
         if _graph_cache["graph"] is None:
-            _graph_cache["graph"] = kg.build_graph()
-            from datetime import datetime
-            _graph_cache["built_at"] = datetime.now().isoformat(timespec="seconds")
+            _rebuild_cache()
         return _graph_cache["graph"]
 
 
@@ -38,10 +44,8 @@ def stats() -> dict[str, Any]:
 @router.post("/rebuild")
 def rebuild(ctx: ToolContext = Depends(require_teacher)) -> dict[str, Any]:
     with _lock:
-        _graph_cache["graph"] = kg.build_graph()
-        from datetime import datetime
-        _graph_cache["built_at"] = datetime.now().isoformat(timespec="seconds")
-    result = {"ok": True, **kg.graph_stats(_graph_cache["graph"])}
+        graph = _rebuild_cache()
+    result = {"ok": True, **kg.graph_stats(graph)}
     audit_event(
         tenant_id=ctx.tenant_id,
         actor_type=ctx.actor_type,

@@ -237,8 +237,15 @@ def test_parse_plan_rejects_bad_json(fake_model):
 # ================================================================
 # 四、规则匹配：阶段名与指标名由模板定，模型只能填解释
 # ================================================================
-def test_match_rule_rejects_model_invented_phases(fake_model, seeded_plan):
+def test_match_rule_rejects_model_invented_phases(fake_model, seeded_plan, monkeypatch):
     """模型自创的阶段名必须被丢弃，阶段列表只来自规则库。"""
+    # 固定在教学周内，避免学期末 weeks_left=0 时规则引擎按设计返回空阶段。
+    class FixedDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 10, 26)
+
+    monkeypatch.setattr(nodes, "date", FixedDate)
     fake_model.reply = json.dumps(
         {
             "阶段任务": [

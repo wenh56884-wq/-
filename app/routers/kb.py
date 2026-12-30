@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from typing import Any
 
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.audit import audit_event
 from app.auth import get_current_ctx, require_teacher
-from app.config import get_settings
+from app.db_common import fetch_all, fetch_one, mysql_conn
 from engine import kb_store, rag
 from agents.tools import ToolContext
 
@@ -25,20 +26,7 @@ router = APIRouter(prefix="/kb", tags=["knowledge-base"])
 
 
 def _conn() -> pymysql.connections.Connection:
-    s = get_settings()
-    return pymysql.connect(host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-                           password=s.mysql_password, database=s.mysql_db,
-                           charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
-
-
-def _rows(cur, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
-    cur.execute(sql, params)
-    return list(cur.fetchall())
-
-
-def _one(cur, sql: str, params: tuple = ()) -> dict[str, Any] | None:
-    cur.execute(sql, params)
-    return cur.fetchone()
+    return mysql_conn()
 
 
 def _owner(ctx: ToolContext) -> tuple[str, int | None]:
@@ -50,11 +38,8 @@ def _owner(ctx: ToolContext) -> tuple[str, int | None]:
 def search_knowledge(ctx: ToolContext, query: str, top_k: int = 4,
                      doc_id: int | None = None) -> list[dict[str, Any]]:
     """供对话工具与接口共用：返回带页码的块级命中（空列表 = 没查到）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         return kb_store.search(conn, ctx.tenant_id, query, top_k=top_k, doc_id=doc_id)
-    finally:
-        conn.close()
 
 
 class TextIn(BaseModel):
@@ -74,10 +59,9 @@ def _persist(ctx: ToolContext, title: str, filename: str | None, source_type: st
         raise HTTPException(422, "文档里没有可抽取的文字（可能是扫描件或空文件），请先转成可复制文本")
     digest = rag.sha256(blob)
     role, actor = _owner(ctx)
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            exist = _one(cur, "SELECT `编号`,`标题`,`分块数` FROM `知识库文档`"
+            exist = fetch_one(cur, "SELECT `编号`,`标题`,`分块数` FROM `知识库文档`"
                               " WHERE `租户编号`=%s AND `内容哈希`=%s", (ctx.tenant_id, digest))
             if exist:
                 return {"doc_id": int(exist["编号"]), "title": exist["标题"],
@@ -100,8 +84,6 @@ def _persist(ctx: ToolContext, title: str, filename: str | None, source_type: st
                     target=str(doc_id), detail={"title": title[:60], "chunks": len(chunks),
                                                 "type": source_type})
         return {"doc_id": doc_id, "title": title, "chunks": len(chunks), "duplicated": False}
-    finally:
-        conn.close()
 
 
 @router.post("/docs")
@@ -137,26 +119,22 @@ def upload_text(inp: TextIn, ctx: ToolContext = Depends(require_teacher)) -> dic
 
 @router.get("/docs")
 def list_docs(ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            rows = _rows(cur, "SELECT `编号` AS id,`标题` AS title,`文件名` AS filename,"
+            rows = fetch_all(cur, "SELECT `编号` AS id,`标题` AS title,`文件名` AS filename,"
                               "`来源类型` AS source_type,`页数` AS pages,`分块数` AS chunks,"
                               "`字节数` AS bytes,`状态` AS status,`创建时间` AS created_at"
                               " FROM `知识库文档` WHERE `租户编号`=%s ORDER BY `编号` DESC",
                          (ctx.tenant_id,))
         return {"total": len(rows), "items": rows}
-    finally:
-        conn.close()
 
 
 @router.delete("/docs/{doc_id}")
 def delete_doc(doc_id: int, ctx: ToolContext = Depends(require_teacher)) -> dict[str, Any]:
     """删文档连带删分块：删完立刻检索不到，不留孤儿引用。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            doc = _one(cur, "SELECT `编号` FROM `知识库文档` WHERE `编号`=%s AND `租户编号`=%s",
+            doc = fetch_one(cur, "SELECT `编号` FROM `知识库文档` WHERE `编号`=%s AND `租户编号`=%s",
                        (doc_id, ctx.tenant_id))
             if not doc:
                 raise HTTPException(404, "文档不存在")
@@ -167,27 +145,22 @@ def delete_doc(doc_id: int, ctx: ToolContext = Depends(require_teacher)) -> dict
                     actor_id=ctx.teacher_id or 0, action="kb.delete",
                     target=str(doc_id))
         return {"deleted": doc_id}
-    finally:
-        conn.close()
 
 
 @router.get("/docs/{doc_id}/chunks")
 def doc_chunks(doc_id: int, limit: int = 50, offset: int = 0,
                ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            doc = _one(cur, "SELECT `编号`,`标题` FROM `知识库文档`"
+            doc = fetch_one(cur, "SELECT `编号`,`标题` FROM `知识库文档`"
                             " WHERE `编号`=%s AND `租户编号`=%s", (doc_id, ctx.tenant_id))
             if not doc:
                 raise HTTPException(404, "文档不存在")
-            rows = _rows(cur, "SELECT `块号` AS chunk_no,`页码` AS page,`文本` AS text,`字数` AS words"
+            rows = fetch_all(cur, "SELECT `块号` AS chunk_no,`页码` AS page,`文本` AS text,`字数` AS words"
                               " FROM `知识库分块` WHERE `文档编号`=%s"
                               " ORDER BY `块号` LIMIT %s OFFSET %s",
                          (doc_id, max(1, min(limit, 200)), max(0, offset)))
         return {"title": doc["标题"], "items": rows}
-    finally:
-        conn.close()
 
 
 @router.get("/search")
@@ -200,19 +173,16 @@ def search(q: str, top_k: int = 4, doc_id: int | None = None,
 
 @router.get("/stats")
 def stats(ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            doc = _one(cur, "SELECT COUNT(*) AS docs, COALESCE(SUM(`分块数`),0) AS chunks,"
+            doc = fetch_one(cur, "SELECT COUNT(*) AS docs, COALESCE(SUM(`分块数`),0) AS chunks,"
                             " COALESCE(SUM(`页数`),0) AS pages, COALESCE(SUM(`字节数`),0) AS bytes"
                             " FROM `知识库文档` WHERE `租户编号`=%s AND `状态`='ready'",
                        (ctx.tenant_id,)) or {}
-            by_type = _rows(cur, "SELECT `来源类型` AS type, COUNT(*) AS cnt FROM `知识库文档`"
+            by_type = fetch_all(cur, "SELECT `来源类型` AS type, COUNT(*) AS cnt FROM `知识库文档`"
                                  " WHERE `租户编号`=%s GROUP BY `来源类型` ORDER BY cnt DESC",
                             (ctx.tenant_id,))
         return {"engine_version": rag.RAG_VERSION, "docs": int(doc.get("docs") or 0),
                 "chunks": int(doc.get("chunks") or 0), "pages": int(doc.get("pages") or 0),
                 "bytes": int(doc.get("bytes") or 0),
                 "by_type": {r["type"]: int(r["cnt"]) for r in by_type}}
-    finally:
-        conn.close()

@@ -168,11 +168,10 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import http from '../api/http'
-import { clearSession, currentRole } from '../api/http'
-import router from '../router'
+import http, { currentRole } from '../api/http'
+import { createAssistantMessage, createChatScroller, runChatStream } from '../composables/useChatStream'
 import AgentTracePanel from './agent/AgentTracePanel.vue'
 import moyuImg from '../assets/deepseek-mo-yu.webp'
 
@@ -262,6 +261,8 @@ const memoryLoading = ref(false)
 const memoryError = ref('')
 let seq = 0
 
+const { scrollBottom, scheduleScroll } = createChatScroller(listRef)
+
 function close() {
   memoryOpen.value = false
   visible.value = false
@@ -279,135 +280,6 @@ function push(roleName, text, extra = {}) {
   scrollBottom()
 }
 
-async function scrollBottom() {
-  await nextTick()
-  if (listRef.value) {
-    listRef.value.scrollTop = listRef.value.scrollHeight
-  }
-}
-
-// 逐块到达时不必每块都等 nextTick：合并到下一帧再滚，避免抖动
-let scrollQueued = false
-function scheduleScroll() {
-  if (scrollQueued) return
-  scrollQueued = true
-  requestAnimationFrame(() => {
-    scrollQueued = false
-    scrollBottom()
-  })
-}
-
-function apiError(message, status) {
-  const err = new Error(message)
-  err.status = status
-  return err
-}
-
-function streamUrl() {
-  return `${import.meta.env.DEV ? '/api' : '/'}chat/stream`
-}
-
-// 解析 SSE：按空行切帧，逐帧回调 onEvent(eventName, payload)
-async function streamChat(payload, onEvent) {
-  const token = localStorage.getItem('qh_token')
-  const resp = await fetch(streamUrl(), {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'text/event-stream',
-      ...(token ? { Authorization: `Bearer ${token}` } : {})
-    },
-    body: JSON.stringify(payload)
-  })
-  if (resp.status === 401) {
-    clearSession()
-    router.push('/login')
-    throw apiError('登录已失效，请重新登录', 401)
-  }
-  if (!resp.ok || !resp.body) {
-    let detail = ''
-    try {
-      detail = (await resp.json())?.detail || ''
-    } catch {
-      detail = ''
-    }
-    throw apiError(typeof detail === 'string' && detail ? detail : `请求失败（${resp.status}）`,
-      resp.status)
-  }
-
-  const reader = resp.body.getReader()
-  const decoder = new TextDecoder('utf-8')
-  let buffer = ''
-  const drain = () => {
-    let cut
-    while ((cut = buffer.indexOf('\n\n')) >= 0) {
-      const frame = buffer.slice(0, cut)
-      buffer = buffer.slice(cut + 2)
-      let name = 'message'
-      const dataLines = []
-      for (const line of frame.split('\n')) {
-        if (line.startsWith('event:')) name = line.slice(6).trim()
-        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
-      }
-      if (!dataLines.length) continue
-      try {
-        onEvent(name, JSON.parse(dataLines.join('\n')))
-      } catch {
-        // 单帧损坏不影响后续帧
-      }
-    }
-  }
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    drain()
-  }
-  buffer += decoder.decode()
-  drain()
-}
-
-// 旧后端没有 /chat/stream 时退回一次性请求，保证演示不中断
-async function sendOneShot(pending, content, history, started) {
-  try {
-    const { data } = await http.post('/chat', {
-      query: content,
-      term: term.value || null,
-      session_id: sessionId.value,
-      history
-    })
-    if (data?.session_id) sessionId.value = data.session_id
-    Object.assign(pending, {
-      text: data?.answer || '（本次没有返回内容）',
-      trace_id: data?.trace_id || '-',
-      term: data?.term || term.value,
-      degraded: Boolean(data?.degraded),
-      tool: data?.tool || '',
-      citations: data?.citations || [],
-      followups: Array.isArray(data?.suggested_followups) ? data.suggested_followups : [],
-      steps: Array.isArray(data?.steps) ? data.steps : [],
-      verdict: data?.verdict || {},
-      draft_mode: data?.draft_mode || '',
-      planner: data?.planner || '',
-      attempts: Number(data?.attempts || 1),
-      critic_version: data?.critic_version || '',
-      graph_version: data?.graph_version || '',
-      engine_version: data?.engine_version || '',
-      calc_version: data?.calc_version || '',
-      cost: Math.round(performance.now() - started),
-      streaming: false,
-      status: ''
-    })
-  } catch (err) {
-    const detail = err?.response?.data?.detail || err?.message || '请求失败'
-    pending.streaming = false
-    pending.status = ''
-    pending.error = typeof detail === 'string' ? detail : '请求失败'
-  } finally {
-    scheduleScroll()
-  }
-}
-
 async function send(text) {
   const content = String(text ?? query.value).trim()
   if (!content || sending.value) return
@@ -422,103 +294,33 @@ async function send(text) {
   const started = performance.now()
 
   // 助手气泡先占位，随后由流式事件持续填充
-  const pending = reactive({
-    id: ++seq,
-    role: 'assistant',
-    text: '',
-    streaming: true,
-    status: '正在理解问题…',
-    trace_id: '-',
+  const pending = createAssistantMessage(++seq, {
     term: term.value,
-    degraded: false,
-    tool: '',
-    citations: [],
     followups: [],
-    steps: [],
-    verdict: {},
-    draft_mode: '',
-    planner: '',
-    attempts: 1,
-    critic_version: '',
-    graph_version: '',
-    engine_version: '',
-    calc_version: '',
-    feedback: '',
-    cost: 0
+    feedback: ''
   })
   messages.value.push(pending)
   scrollBottom()
 
-  let gotDone = false
-  try {
-    await streamChat({
+  await runChatStream({
+    content,
+    history,
+    payload: {
       query: content,
       term: term.value || null,
       session_id: sessionId.value,
       history
-    }, (name, data) => {
-      if (name === 'status') {
-        pending.status = data?.text || pending.status
-        if (data?.tool) pending.tool = data.tool
-      } else if (name === 'replace') {
-        pending.text = data?.text || ''
-      } else if (name === 'delta') {
-        pending.text += data?.text || ''
-      } else if (name === 'done') {
-        gotDone = true
-        if (data?.session_id) sessionId.value = data.session_id
-        // 最终文本以已过 Critic 的 done.answer 为准
-        if (data?.answer) pending.text = data.answer
-        pending.trace_id = data?.trace_id || '-'
-        pending.term = data?.term || term.value
-        pending.degraded = Boolean(data?.degraded)
-        pending.tool = data?.tool || pending.tool
-        pending.citations = data?.citations || []
-        pending.followups = Array.isArray(data?.suggested_followups)
-          ? data.suggested_followups : []
-        pending.steps = Array.isArray(data?.steps) ? data.steps : []
-        pending.verdict = data?.verdict || {}
-        pending.draft_mode = data?.draft_mode || ''
-        pending.planner = data?.planner || ''
-        pending.attempts = Number(data?.attempts || 1)
-        pending.critic_version = data?.critic_version || ''
-        pending.graph_version = data?.graph_version || ''
-        pending.engine_version = data?.engine_version || ''
-        pending.calc_version = data?.calc_version || ''
-        pending.cost = Math.round(performance.now() - started)
-        pending.status = ''
-        pending.streaming = false
-      } else if (name === 'error') {
-        const message = data?.message || '请求失败'
-        pending.error = pending.text ? `生成中断，以上内容未核验：${message}` : message
-      }
-      scheduleScroll()
-    })
-    if (!gotDone) {
-      pending.streaming = false
-      pending.status = ''
-      if (!pending.error) {
-        pending.error = pending.text
-          ? '连接中断：以上是不完整的生成内容，未经过 Critic 核验。'
-          : '连接已断开，回答可能不完整。'
-      }
-    }
-  } catch (err) {
-    if (!pending.text && (err?.status === 404 || err?.status === 405)) {
-      await sendOneShot(pending, content, history, started)
-    } else if (err?.status !== 401) {
-      pending.streaming = false
-      pending.status = ''
-      pending.error = err?.message || '请求失败'
-      if (pending.text) {
-        pending.error = `流式连接中断，以上内容未核验：${pending.error}`
-      }
-    }
-  } finally {
-    pending.streaming = false
-    sending.value = false
-    scrollBottom()
-  }
+    },
+    pending,
+    started,
+    sending,
+    term,
+    sessionId,
+    scrollBottom,
+    scheduleScroll,
+    includeTerm: true,
+    includeFollowups: true
+  })
 }
 
 // 长期记忆：只读本人记忆（后端按 JWT 身份隔离），删除是软删除

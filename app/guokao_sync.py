@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import os
 import sys
 import threading
@@ -121,15 +122,12 @@ def last_success_at() -> datetime | None:
     try:
         from scripts.sync_guokao import _connect
 
-        conn = _connect()
-        try:
+        with closing(_connect()) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT MAX(`运行时间`) AS t FROM `抓取运行日志` "
                     "WHERE `目标` = 'guokao' AND `是否成功` = 1")
                 row = cur.fetchone()
-        finally:
-            conn.close()
         # sync_guokao._connect 用 DictCursor，sync_recruit 是 tuple 游标，两种都兼容
         t = row.get("t") if isinstance(row, dict) else (row[0] if row else None)
         return t if isinstance(t, datetime) else None

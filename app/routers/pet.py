@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from agents import llm
 from agents.tools import ToolContext
 from app.auth import get_current_ctx
-from app.config import get_settings
+from app.db_common import mysql_conn
 from app.logging_config import get_logger
 from engine import pet as pet_engine
 from engine import pet_store
@@ -40,10 +40,7 @@ template_reply = pet_engine.template_reply
 
 
 def _conn() -> pymysql.connections.Connection:
-    s = get_settings()
-    return pymysql.connect(host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-                           password=s.mysql_password, database=s.mysql_db,
-                           charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
+    return mysql_conn()
 
 
 def _try_db():

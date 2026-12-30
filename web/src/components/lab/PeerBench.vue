@@ -103,9 +103,10 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 
-import http from '../../api/http'
+import { useLabPanel } from '../../composables/useLabPanel'
+import { clampPct as pctOf, formatScore as fmt, toNumber as numOf } from '../../utils/format'
 
 const props = defineProps({
   sessionId: { type: Number, required: true }
@@ -126,9 +127,7 @@ const BASIS_TEXT = {
   none: '暂无同辈可比样本'
 }
 
-const data = ref(null)
-const loading = ref(false)
-const error = ref('')
+const { data, loading, error, load } = useLabPanel(() => props.sessionId, 'peer')
 
 const bands = BANDS
 const ticks = TICKS
@@ -187,51 +186,10 @@ const bubbleStyle = computed(() => {
   return { left: p + '%', transform: `translateX(${shift}%)` }
 })
 
-function numOf(v) {
-  if (v === null || v === undefined || v === '') return null
-  const n = Number(v)
-  return Number.isFinite(n) ? n : null
-}
-
-function pctOf(v) {
-  const n = numOf(v)
-  if (n == null) return null
-  return Math.min(100, Math.max(0, n))
-}
-
-function fmt(v) {
-  const n = numOf(v)
-  return n == null ? '—' : n.toFixed(1)
-}
-
 function pText(v) {
   const n = numOf(v)
   return n == null ? '—' : `P${Math.round(n)}`
 }
-
-async function load() {
-  if (!props.sessionId) return
-  loading.value = true
-  error.value = ''
-  try {
-    const { data: res } = await http.get(`/interview/lab/peer/${Number(props.sessionId)}`)
-    data.value = res || null
-  } catch (err) {
-    data.value = null
-    error.value = err?.response?.data?.detail || err?.message || '请求失败'
-  } finally {
-    loading.value = false
-  }
-}
-
-watch(
-  () => props.sessionId,
-  () => {
-    data.value = null
-    load()
-  },
-  { immediate: true }
-)
 </script>
 
 <style scoped>

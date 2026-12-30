@@ -239,6 +239,7 @@ import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import http from '../../api/http'
 import { useVoice, SPOKEN_SPEAKERS } from '../../composables/useVoice'
 import { useIdleHint } from '../../composables/useIdleHint'
+import { hexToRgba, toNumber as numOf } from '../../utils/format'
 
 // 候选人底色与契约 CANDIDATES 保持一致；后端返回的 name 优先
 const CANDIDATES = [
@@ -476,21 +477,6 @@ const typingStyle = computed(() => {
   const c = CANDIDATES.find((item) => item.name === typingName.value)
   return { background: c?.color || '#475569' }
 })
-
-function numOf(v) {
-  if (v === null || v === undefined || v === '') return null
-  const n = Number(v)
-  return Number.isFinite(n) ? n : null
-}
-
-function hexToRgba(hex, alpha) {
-  const h = String(hex || '').replace('#', '')
-  if (h.length !== 6) return `rgba(148, 163, 184, ${alpha})`
-  const r = parseInt(h.slice(0, 2), 16)
-  const g = parseInt(h.slice(2, 4), 16)
-  const b = parseInt(h.slice(4, 6), 16)
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`
-}
 
 function scoreTone(v) {
   if (v == null) return '#334155'

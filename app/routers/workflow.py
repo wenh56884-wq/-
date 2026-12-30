@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from datetime import datetime
 from typing import Any
@@ -16,7 +17,7 @@ from pydantic import BaseModel, Field
 from app import workflow_approval as approval
 from app.audit import audit_event
 from app.auth import get_current_ctx, require_student, require_teacher
-from app.config import get_settings
+from app.db_common import json_list, mysql_conn
 from engine import workflow as wf_engine
 from agents.tools import ToolContext
 
@@ -24,22 +25,7 @@ router = APIRouter(prefix="/workflow", tags=["workflow"])
 
 
 def _conn() -> pymysql.connections.Connection:
-    s = get_settings()
-    return pymysql.connect(host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-                           password=s.mysql_password, database=s.mysql_db,
-                           charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
-
-
-def _json_list(raw: Any) -> list:
-    if isinstance(raw, list):
-        return raw
-    if not raw:
-        return []
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, list) else []
-    except (TypeError, ValueError):
-        return []
+    return mysql_conn()
 
 
 class StepIn(BaseModel):
@@ -67,8 +53,7 @@ def list_tools(ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
 
 @router.get("/defs")
 def list_defs(ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT `编号` AS id,`名称` AS name,`描述` AS description,`步骤` AS steps,"
                         "`是否启用` AS enabled,`是否需要审批` AS needs_approval,"
@@ -76,12 +61,10 @@ def list_defs(ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
                         " WHERE `租户编号`=%s ORDER BY `编号`", (ctx.tenant_id,))
             rows = list(cur.fetchall())
         for r in rows:
-            r["steps"] = _json_list(r.get("steps"))
+            r["steps"] = json_list(r.get("steps"))
             r["step_count"] = len(r["steps"])
             r["needs_approval"] = bool(int(r.get("needs_approval") or 0))
         return {"total": len(rows), "items": rows}
-    finally:
-        conn.close()
 
 
 @router.post("/defs")
@@ -90,8 +73,7 @@ def create_def(inp: DefIn, ctx: ToolContext = Depends(require_teacher)) -> dict[
     problems = wf_engine.validate(steps)
     if problems:
         raise HTTPException(422, "；".join(problems))
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT `编号` FROM `工作流定义` WHERE `租户编号`=%s AND `名称`=%s",
                         (ctx.tenant_id, inp.name))
@@ -117,14 +99,11 @@ def create_def(inp: DefIn, ctx: ToolContext = Depends(require_teacher)) -> dict[
                             "needs_approval": inp.needs_approval})
         return {"id": did, "name": inp.name, "steps": steps,
                 "needs_approval": inp.needs_approval}
-    finally:
-        conn.close()
 
 
 @router.delete("/defs/{def_id}")
 def delete_def(def_id: int, ctx: ToolContext = Depends(require_teacher)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM `工作流定义` WHERE `编号`=%s AND `租户编号`=%s",
                         (def_id, ctx.tenant_id))
@@ -132,14 +111,11 @@ def delete_def(def_id: int, ctx: ToolContext = Depends(require_teacher)) -> dict
                 raise HTTPException(404, "工作流不存在")
         conn.commit()
         return {"deleted": def_id}
-    finally:
-        conn.close()
 
 
 def run_definition(ctx: ToolContext, def_id: int, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
     """执行一个已定义的工作流，并把逐步结果落库。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT * FROM `工作流定义` WHERE `编号`=%s AND `租户编号`=%s",
                         (def_id, ctx.tenant_id))
@@ -148,10 +124,8 @@ def run_definition(ctx: ToolContext, def_id: int, inputs: dict[str, Any] | None 
                 raise HTTPException(404, "工作流不存在")
             if not int(row["是否启用"]):
                 raise HTTPException(409, "该工作流已停用")
-            steps = _json_list(row["步骤"])
+            steps = json_list(row["步骤"])
             name = str(row["名称"])
-    finally:
-        conn.close()
 
     # 人工审批：定义了 needs_approval 的流程不立刻跑，挂起等教师点头
     if approval.needs_approval(def_id, ctx.tenant_id):
@@ -163,8 +137,7 @@ def run_definition(ctx: ToolContext, def_id: int, inputs: dict[str, Any] | None 
     except wf_engine.WorkflowError as exc:
         raise HTTPException(422, str(exc)) from exc
 
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("INSERT INTO `工作流运行`(`定义编号`,`触发角色`,`触发人编号`,`入参`,`状态`,"
                         "`步骤结果`,`错误`,`耗时毫秒`,`结束时间`)"
@@ -181,8 +154,6 @@ def run_definition(ctx: ToolContext, def_id: int, inputs: dict[str, Any] | None 
                     action="workflow.run", target=str(def_id),
                     detail={"run_id": run_id, "status": result["status"],
                             "steps": len(result["steps"])})
-    finally:
-        conn.close()
     return {"run_id": run_id, "name": name, "started_at": started.isoformat(timespec="seconds"),
             **result, "summary": wf_engine.render_summary(result)}
 
@@ -241,8 +212,7 @@ def my_runs(limit: int = 10, ctx: ToolContext = Depends(require_student)) -> dic
     学生提交后如果只能看到「等待审批」一句话，通过 / 驳回就成了黑盒——
     被驳回的学生不知道为什么，也不会再试。这个接口把结果反馈闭合。
     """
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT r.`编号` AS id, d.`名称` AS name, d.`描述` AS description,"
@@ -264,13 +234,11 @@ def my_runs(limit: int = 10, ctx: ToolContext = Depends(require_student)) -> dic
                         "   AND `是否需要审批`=1 ORDER BY `编号` LIMIT 20",
                         (ctx.tenant_id,))
             available = list(cur.fetchall())
-    finally:
-        conn.close()
 
     items = []
     for r in rows:
         status = str(r["status"])
-        step_results = _json_list(r.get("step_results"))
+        step_results = json_list(r.get("step_results"))
         items.append({
             "id": int(r["id"]),
             "name": r["name"],
@@ -298,8 +266,7 @@ def my_runs(limit: int = 10, ctx: ToolContext = Depends(require_student)) -> dic
 
 @router.get("/runs")
 def list_runs(limit: int = 20, ctx: ToolContext = Depends(get_current_ctx)) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT r.`编号` AS id, d.`名称` AS name, r.`状态` AS status,"
                         " r.`错误` AS error, r.`耗时毫秒` AS elapsed_ms, r.`开始时间` AS started_at,"
@@ -309,7 +276,5 @@ def list_runs(limit: int = 20, ctx: ToolContext = Depends(get_current_ctx)) -> d
                         (ctx.tenant_id, max(1, min(int(limit), 100))))
             rows = list(cur.fetchall())
         for r in rows:
-            r["steps"] = _json_list(r.get("steps"))
+            r["steps"] = json_list(r.get("steps"))
         return {"total": len(rows), "items": rows}
-    finally:
-        conn.close()

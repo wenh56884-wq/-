@@ -218,33 +218,36 @@ import 'element-plus/es/components/timeline-item/style/css'
 import http from '../api/http'
 import RouteHero from '../components/brand/RouteHero.vue'
 import echarts from '../utils/echarts'
-import { useReveal } from '../composables/useReveal'
+import {
+  ACT_META,
+  AXIS_LABEL,
+  SPLIT_LINE,
+  actTagType,
+  actText,
+  overallColor,
+  overallText,
+  overallType,
+  styleType,
+  trendText,
+  trendType
+} from './shared/campusMeta'
+import { useCampusAi } from './shared/campusAi'
+import { createChartRegistry } from './shared/chartRegistry'
+import { numEm as num, pctEm as pct } from './shared/format'
+import { usePageReveal } from './shared/pageReveal'
 
 // 入场编排：只给卡片加 opacity/transform 渐显；chart-box 高度固定，reveal 不影响 ECharts 初始化尺寸
-const pageRoot = ref(null)
-const { refresh } = useReveal(pageRoot)
-
-function queueReveal() {
-  nextTick(refresh)
-}
+const { pageRoot, queueReveal } = usePageReveal()
 
 // 饼图未在全局 utils/echarts.js 注册；该文件不在本任务允许改动范围内，
 // 故在本页按需补注册（echarts.use 作用于同一 core 实例，只增加本 chunk 体积）。
 echarts.use([PieChart])
 
-const ACT_META = {
-  cert: { label: '证书', color: '#1951c3', tag: 'primary' },
-  contest: { label: '竞赛', color: '#f5a623', tag: 'warning' },
-  project: { label: '项目', color: '#4cb971', tag: 'success' }
-}
-
 const loading = ref(false)
 const firstLoading = ref(true)
 const errorTip = ref('')
 const data = ref({})
-const ai = ref(null)
-const aiLoading = ref(false)
-const aiError = ref('')
+const { ai, aiLoading, aiError, interpret } = useCampusAi()
 
 const library = computed(() => data.value.library || {})
 const consumption = computed(() => data.value.consumption || {})
@@ -290,39 +293,6 @@ const heroStats = computed(() => [
   { label: '活动总数', value: num(activities.value.total), suffix: '项' }
 ])
 
-function num(v) {
-  return v === null || v === undefined ? '—' : v
-}
-function pct(v) {
-  return v === null || v === undefined ? '—' : `${(Number(v) * 100).toFixed(1)}%`
-}
-function trendType(t) {
-  if (t === 'up') return 'success'
-  if (t === 'down') return 'danger'
-  return 'info'
-}
-function trendText(t) {
-  return { up: '上升', down: '下降', flat: '平稳' }[t] || '—'
-}
-function styleType(label) {
-  return { 高投入型: 'success', 稳健型: 'primary', 待激活: 'warning' }[label] || 'info'
-}
-function actText(type) {
-  return ACT_META[type]?.label || type || '—'
-}
-function actTagType(type) {
-  return ACT_META[type]?.tag || 'info'
-}
-function overallColor(o) {
-  return { green: '#4cb971', yellow: '#f0c808', red: '#e5484d' }[o] || '#9aa1ad'
-}
-function overallType(o) {
-  return { green: 'success', yellow: 'warning', red: 'danger' }[o] || 'info'
-}
-function overallText(o) {
-  return { green: '正常', yellow: '关注', red: '预警' }[o] || o || '—'
-}
-
 // ---------- 图表：init / resize / dispose 与 TeacherDashboard 同模式 ----------
 const libRef = ref(null)
 const conRef = ref(null)
@@ -331,16 +301,7 @@ const actPieRef = ref(null)
 const attRef = ref(null)
 const cityRef = ref(null)
 const indRef = ref(null)
-const charts = {}
-
-function chartOf(key, el) {
-  if (!el) return null
-  charts[key] = charts[key] || echarts.init(el)
-  return charts[key]
-}
-
-const AXIS_LABEL = { color: '#4e5969' }
-const SPLIT_LINE = { lineStyle: { color: '#e4e7ee' } }
+const { chartOf, resizeAll, disposeAll } = createChartRegistry()
 
 function renderLibrary() {
   const chart = chartOf('lib', libRef.value)
@@ -502,10 +463,6 @@ function renderAll() {
   renderHBar('ind', indRef.value, topIndustries.value, 'industry', '#0f9d8a')
 }
 
-function onResize() {
-  Object.values(charts).forEach((chart) => chart?.resize())
-}
-
 async function load() {
   loading.value = true
   errorTip.value = ''
@@ -527,33 +484,17 @@ async function load() {
 }
 
 async function loadAi() {
-  aiLoading.value = true
-  aiError.value = ''
-  try {
-    // 大模型解读耗时可达分钟级，单独放宽超时
-    const { data: res } = await http.post(
-      '/student/campus-insight/interpret',
-      { term: data.value.term || undefined },
-      { timeout: 150000 }
-    )
-    ai.value = res || null
-  } catch (err) {
-    ai.value = null
-    aiError.value = err?.response?.data?.detail || 'AI 解读暂不可用，可点击「重新解读」重试'
-  } finally {
-    aiLoading.value = false
-  }
+  await interpret('/student/campus-insight/interpret', { term: data.value.term || undefined })
 }
 
 onMounted(async () => {
   await load()
-  window.addEventListener('resize', onResize)
+  window.addEventListener('resize', resizeAll)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', onResize)
-  Object.values(charts).forEach((chart) => chart?.dispose())
-  Object.keys(charts).forEach((key) => delete charts[key])
+  window.removeEventListener('resize', resizeAll)
+  disposeAll()
 })
 </script>
 

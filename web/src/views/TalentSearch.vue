@@ -212,18 +212,10 @@ import { listJobs, searchCandidates } from '../api/enterprise'
 import { errorMessage } from '../api/http'
 import RouteHero from '../components/brand/RouteHero.vue'
 import StatePanel from '../components/common/StatePanel.vue'
+import { dimLabel, displayScore } from './shared/matchDims'
 
 const route = useRoute()
 const router = useRouter()
-
-const DIM_LABELS = {
-  major_match: '专业匹配',
-  gpa_gate: '成绩门槛',
-  skill_cover: '技能覆盖',
-  interest_fit: '意向契合',
-  soft_skills: '软技能',
-  potential: '潜力'
-}
 
 const mode = ref('job')
 const jobId = ref(null)
@@ -247,18 +239,6 @@ const heroStats = computed(() => [
   { label: '匹配候选人', value: result.value === null ? '—' : displayScore(result.value.candidate_cnt), tone: 'good' },
   { label: '数据来源', value: '授权池', tone: 'unknown' }
 ])
-
-function displayScore(value) {
-  // 原样展示：不做四舍五入、不换算；仅把「无值」统一显示为 —（0 是有效值，照常显示）
-  if (value === null || value === undefined) return '—'
-  if (typeof value === 'number' && Number.isNaN(value)) return '—'
-  if (typeof value === 'string' && value.trim() === '') return '—'
-  return value
-}
-
-function dimLabel(key) {
-  return DIM_LABELS[key] || key
-}
 
 async function loadJobs() {
   jobsLoading.value = true

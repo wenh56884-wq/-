@@ -345,11 +345,12 @@ import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 
 import http from '../api/http'
 import RouteHero from '../components/brand/RouteHero.vue'
+import { numHyphen as num, pctHyphen as pct } from './shared/format'
+import { fetchTeacherClasses } from './shared/teacherDirectory'
+import { levelText, levelType } from './shared/warningLevel'
 
 const INTENTS = ['考公', '考研', '考编', '就业']
 const LIMITS = [10, 20, 30, 60]
-const LEVEL_TEXT = { red: '红色', orange: '橙色', yellow: '黄色', none: '正常', unknown: '数据不足' }
-const LEVEL_TYPE = { red: 'danger', orange: 'warning', yellow: 'warning', none: 'success', unknown: 'info' }
 const INTENT_TYPE = { 考公: 'danger', 考研: 'warning', 考编: 'success', 就业: 'primary' }
 const INTENT_META = [
   { key: '考公', label: '考公', color: '#dc2626' },
@@ -409,29 +410,13 @@ const heroStats = computed(() => {
   ]
 })
 
-function levelText(level) {
-  return LEVEL_TEXT[level] || level || '-'
-}
-function levelType(level) {
-  return LEVEL_TYPE[level] || 'info'
-}
 function intentType(intent) {
   return INTENT_TYPE[intent] ?? 'info'
-}
-function num(v) {
-  return v === null || v === undefined ? '-' : v
-}
-function pct(v) {
-  return v === null || v === undefined ? '-' : `${(Number(v) * 100).toFixed(1)}%`
 }
 
 async function loadDirectory() {
   try {
-    const { data } = await http.get('/teacher/classes')
-    classes.value = data?.classes || []
-    if (!className.value) {
-      className.value = classes.value[0]?.class_name || ''
-    }
+    await fetchTeacherClasses({ classes, className })
   } catch (err) {
     ElMessage.error(err?.response?.data?.detail || '班级目录加载失败')
   }

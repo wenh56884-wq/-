@@ -167,6 +167,7 @@ import { listJobs } from '../api/enterprise'
 import { errorMessage } from '../api/http'
 import RouteHero from '../components/brand/RouteHero.vue'
 import StatePanel from '../components/common/StatePanel.vue'
+import { usePager } from './shared/pager'
 
 const router = useRouter()
 
@@ -176,8 +177,8 @@ const errorStatus = ref(0)
 const listLoading = ref(false)
 const jobs = ref([])
 const total = ref(null)
-const page = ref(1)
 const pageSize = ref(20)
+const { page, reload, onPage } = usePager(loadList)
 const status = ref('')
 const countAll = ref(null)
 const countOpen = ref(null)
@@ -237,16 +238,6 @@ function pickStatus(next) {
   if (status.value === next) return
   status.value = next
   reload()
-}
-
-function reload() {
-  page.value = 1
-  loadList()
-}
-
-function onPage(next) {
-  page.value = next
-  loadList()
 }
 
 function goTalent(jobId) {

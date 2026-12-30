@@ -6,18 +6,18 @@
 
 from __future__ import annotations
 
-import time
+from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from agents import tools
 from agents.career import context as cx
 from agents.career import nodes
 from agents.tools import ToolContext
-from app.audit import audit_event
 from app.auth import require_student
+from app.db_common import student_action_guard
 
 router = APIRouter(prefix="/career", tags=["职业规划"])
 
@@ -66,27 +66,8 @@ class IntentIn(BaseModel):
 # ----------------------------------------------------------------
 # 统一守卫：把引擎/模型的异常翻译成 HTTP 语义
 # ----------------------------------------------------------------
-def _guard(ctx: ToolContext, action: str, call):
-    if not ctx.student_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="缺少学生身份")
-    started = time.perf_counter()
-    try:
-        return call()
-    except ValueError as exc:
-        # 前置条件不满足（没画像 / 没规则 / 原文为空）
-        raise HTTPException(status_code=422, detail=str(exc))
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
-    except RuntimeError as exc:
-        # 模型返回非法 JSON / 未配置 Key
-        raise HTTPException(status_code=502, detail=f"模型调用失败：{exc}")
-    finally:
-        audit_event(
-            tenant_id=ctx.tenant_id, actor_type=ctx.actor_type,
-            actor_id=ctx.student_id,
-            action=f"career.{action}", target=str(ctx.student_id),
-            duration_ms=(time.perf_counter() - started) * 1000,
-        )
+def _guard(ctx: ToolContext, action: str, call: Callable[[], Any]) -> Any:
+    return student_action_guard(ctx, "career", action, call)
 
 
 # ----------------------------------------------------------------

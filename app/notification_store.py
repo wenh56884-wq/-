@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import json
 from typing import Any, Mapping, Sequence
@@ -33,28 +34,21 @@ def _connect(settings: Settings | None = None):
 
 
 def _query(sql: str, params: Sequence[Any] = (), settings: Settings | None = None) -> list[dict[str, Any]]:
-    conn = _connect(settings)
-    try:
+    with closing(_connect(settings)) as conn:
         with conn.cursor() as cur:
             cur.execute(sql, params)
             return [dict(row) for row in cur.fetchall()]
-    finally:
-        conn.close()
 
 
 def _execute(sql: str, params: Sequence[Any] = (), settings: Settings | None = None) -> int:
-    conn = _connect(settings)
-    try:
+    with closing(_connect(settings)) as conn:
         with conn.cursor() as cur:
             return int(cur.execute(sql, params))
-    finally:
-        conn.close()
 
 
 def ensure_tables(settings: Settings | None = None) -> None:
     """幂等建表；允许已部署环境通过脚本单独初始化，不在每次请求执行。"""
-    conn = _connect(settings)
-    try:
+    with closing(_connect(settings)) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "CREATE TABLE IF NOT EXISTS `学生推送订阅` ("
@@ -86,8 +80,6 @@ def ensure_tables(settings: Settings | None = None) -> None:
                 "  KEY idx_push_delivery_time (`创建时间`)"
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
             )
-    finally:
-        conn.close()
 
 
 def save_subscription(
@@ -150,16 +142,11 @@ def list_subscriptions(
     settings: Settings | None = None,
 ) -> list[dict[str, Any]]:
     """发送器读取订阅；限制显式租户，不在请求路径暴露此函数。"""
-    if tenant_id is None:
-        rows = _query(
-            "SELECT `租户编号` AS tenant_id, `学号` AS student_no, `端点` AS endpoint, "
-            "`端点摘要` AS endpoint_digest, `订阅密钥` AS keys_json "
-            "FROM `学生推送订阅`", (), settings)
-    else:
-        rows = _query(
-            "SELECT `租户编号` AS tenant_id, `学号` AS student_no, `端点` AS endpoint, "
-            "`端点摘要` AS endpoint_digest, `订阅密钥` AS keys_json "
-            "FROM `学生推送订阅` WHERE `租户编号`=%s", (tenant_id,), settings)
+    where_sql, params = (" WHERE `租户编号`=%s", (tenant_id,)) if tenant_id is not None else ("", ())
+    rows = _query(
+        "SELECT `租户编号` AS tenant_id, `学号` AS student_no, `端点` AS endpoint, "
+        "`端点摘要` AS endpoint_digest, `订阅密钥` AS keys_json "
+        f"FROM `学生推送订阅`{where_sql}", params, settings)
     for row in rows:
         try:
             row["keys"] = json.loads(str(row.pop("keys_json") or "{}"))

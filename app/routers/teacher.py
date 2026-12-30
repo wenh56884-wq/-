@@ -5,15 +5,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from agents import campus_insight as campus_agent
 from agents import tools
 from agents.tools import ToolContext
 from app.auth import require_teacher
+from app.db_common import guard_tool_call
 from engine.career_guide import INTENTS
 
 router = APIRouter(prefix="/teacher", tags=["教师端"])
@@ -43,15 +45,10 @@ class ThresholdIn(BaseModel):
     thresholds: list[ThresholdItem] = Field(default_factory=list)
 
 
-def _guard(ctx: ToolContext, action: str, target: str, call) -> dict[str, Any]:
-    """统一异常翻译 + 留痕：PermissionError→403、ValueError→422，其余按 500 兜底。"""
-    try:
-        result = call()
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    return result
+def _guard(ctx: ToolContext, action: str, target: str,
+           call: Callable[[], Any]) -> dict[str, Any]:
+    """统一异常翻译：PermissionError→403、ValueError→422，其余原样抛出。"""
+    return guard_tool_call(call)
 
 
 @router.get("/classes")

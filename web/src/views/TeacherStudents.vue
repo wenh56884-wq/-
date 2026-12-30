@@ -242,7 +242,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import echarts from '../utils/echarts'
@@ -251,6 +251,7 @@ import http from '../api/http'
 import CountNumber from '../components/CountNumber.vue'
 import StatePanel from '../components/common/StatePanel.vue'
 import ExportDialog from '../components/export/ExportDialog.vue'
+import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { useClock } from '../composables/useSystemStatus'
 import { downloadFile } from '../utils/download'
 // ElDropdownMenu / ElDropdownItem 没有独立组件入口（只有 style），
@@ -263,9 +264,13 @@ import {
 import 'element-plus/es/components/dropdown/style/css'
 import 'element-plus/es/components/dropdown-menu/style/css'
 import 'element-plus/es/components/dropdown-item/style/css'
+import { createChartRegistry } from './shared/chartRegistry'
+import { majorLabel, rememberClass, useClassCascade } from './shared/classCascade'
+import { pctHyphen as pct } from './shared/format'
+import { fetchTeacherClasses } from './shared/teacherDirectory'
+import { INTENT_META } from './shared/teacherMeta'
+import { levelText, levelType } from './shared/warningLevel'
 
-const LEVEL_TEXT = { red: '红色', orange: '橙色', yellow: '黄色', none: '正常', unknown: '数据不足' }
-const LEVEL_TYPE = { red: 'danger', orange: 'warning', yellow: 'warning', none: 'success', unknown: 'info' }
 const LEVELS = [
   { value: 'red', label: '红色预警' },
   { value: 'orange', label: '橙色预警' },
@@ -273,7 +278,6 @@ const LEVELS = [
   { value: 'none', label: '正常' },
   { value: 'unknown', label: '数据不足' }
 ]
-const HISTORY_KEY = 'qh_class_history'
 
 const className = ref(localStorage.getItem('qh_last_class') || '')
 const studentNo = ref('')
@@ -306,109 +310,31 @@ const lastLoadAt = ref(null)
 const autoRefresh = ref(false)
 const radarRef = ref(null)
 const trendRef = ref(null)
-let radarChart = null
-let trendChart = null
-let timer = null
+const { chartOf, resizeAll, disposeAll } = createChartRegistry()
 const clock = useClock()
 
 const activeRow = computed(() => rows.value.find((row) => row.student_no === activeNo.value) || null)
 const stored = computed(() => detail.value.stored || {})
-
-const INTENT_META = [
-  { key: '考公', label: '考公', color: '#dc2626' },
-  { key: '考研', label: '考研', color: '#d97706' },
-  { key: '考编', label: '考编', color: '#16a34a' },
-  { key: '就业', label: '就业', color: '#1951c3' },
-  { key: '未填写', label: '未填写', color: '#9aa1ad' }
-]
 
 const intentItems = computed(() => {
   const dist = overview.value?.career_intent?.distribution || {}
   return INTENT_META.map((item) => ({ ...item, value: Number(dist[item.key] || 0) }))
 })
 
-function levelText(level) {
-  return LEVEL_TEXT[level] || level || '-'
-}
-
-function levelType(level) {
-  return LEVEL_TYPE[level] || 'info'
-}
-
-function rate(v) {
-  return v === null || v === undefined ? '-' : `${(Number(v) * 100).toFixed(1)}%`
-}
-
-function pct(v) {
-  return v === null || v === undefined ? '-' : `${(Number(v) * 100).toFixed(1)}%`
-}
-
-function rememberClass(name) {
-  if (!name) return
-  const history = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]')
-  const next = [name, ...history.filter((item) => item !== name)].slice(0, 10)
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(next))
-  localStorage.setItem('qh_last_class', name)
-}
+// 出勤率与排名百分位口径一致：同一条百分比格式化，模板两个名字都保留
+const rate = pct
 
 // 三级级联：学院 → 专业 → 班级
-const majorOptions = computed(() =>
-  college.value ? majors.value.filter((item) => item.college === college.value) : []
-)
-
-const filteredClasses = computed(() => {
-  let list = classes.value
-  if (college.value) list = list.filter((item) => item.college === college.value)
-  // 一个班可能挂多个专业，只要包含所选专业就算命中
-  if (major.value) list = list.filter((item) => (item.majors || []).includes(major.value))
-  return list
-})
+const { majorOptions, filteredClasses, onCollegeChange, onMajorChange, onClassChange } =
+  useClassCascade({ classes, majors, college, major, className, loadClass })
 
 async function loadDirectory() {
   try {
-    const { data } = await http.get('/teacher/classes')
-    classes.value = data?.classes || []
-    colleges.value = data?.colleges || []
-    majors.value = data?.majors || []
-    if (!className.value) {
-      const remembered = localStorage.getItem('qh_last_class')
-      const hit = classes.value.find((item) => item.class_name === remembered)
-      className.value = hit ? hit.class_name : (classes.value[0]?.class_name || '')
-      if (hit) {
-        college.value = hit.college
-        major.value = (hit.majors || [])[0] || ''
-      }
-    }
+    await fetchTeacherClasses({
+      classes, colleges, majors, className, college, major, restoreRemembered: true
+    })
   } catch (err) {
     ElMessage.error(err?.response?.data?.detail || '班级目录加载失败')
-  }
-}
-
-// 班级选项里的专业标注：单专业直接显示，多专业显示数量
-function majorLabel(item) {
-  const list = item?.majors || []
-  if (!list.length) return '专业未填'
-  return list.length === 1 ? list[0] : `${list.length} 个专业`
-}
-
-// 换学院：专业清空，班级落到该学院第一个班
-function onCollegeChange(value) {
-  major.value = ''
-  const list = value ? filteredClasses.value : classes.value
-  if (!list.some((item) => item.class_name === className.value)) {
-    className.value = list[0]?.class_name || ''
-    rememberClass(className.value)
-    loadClass()
-  }
-}
-
-// 换专业：班级落到该专业第一个班
-function onMajorChange() {
-  const list = filteredClasses.value
-  if (!list.some((item) => item.class_name === className.value)) {
-    className.value = list[0]?.class_name || ''
-    rememberClass(className.value)
-    loadClass()
   }
 }
 
@@ -501,17 +427,6 @@ function clearFilter() {
   classmates.value = 0
 }
 
-function onClassChange() {
-  // 直接选班级时把上级两项补齐，保证三级筛选状态与当前班级一致
-  const meta = classes.value.find((item) => item.class_name === className.value)
-  if (meta) {
-    if (!college.value) college.value = meta.college || ''
-    if (!major.value) major.value = (meta.majors || [])[0] || ''
-  }
-  rememberClass(className.value)
-  loadClass()
-}
-
 async function loadDetail(studentNo) {
   detailLoading.value = true
   try {
@@ -521,9 +436,7 @@ async function loadDetail(studentNo) {
     detail.value = data || {}
     // 先撤掉骨架，等详情 DOM（含图表容器）真正渲染后再 init ECharts
     detailLoading.value = false
-    await nextTick()
-    renderRadar(detail.value)
-    renderTrend(detail.value)
+    await renderDetailCharts()
   } catch (err) {
     ElMessage.error(err?.response?.data?.detail || '个人档案加载失败')
     detail.value = {}
@@ -556,9 +469,7 @@ async function searchStudent() {
     await loadClass()
     activeNo.value = String(data?.student_no || no)
     detail.value = data || {}
-    await nextTick()
-    renderRadar(detail.value)
-    renderTrend(detail.value)
+    await renderDetailCharts()
     ElMessage.success(`已定位 ${detail.value.name || no}`)
   } catch (err) {
     ElMessage.error(err?.response?.data?.detail || `未找到学号 ${no}`)
@@ -576,9 +487,16 @@ function selectStudent(row) {
   loadDetail(no)
 }
 
+// 详情 DOM（含图表容器）渲染出来后再 init ECharts：两处恢复流程共用同一段时序
+async function renderDetailCharts() {
+  await nextTick()
+  renderRadar(detail.value)
+  renderTrend(detail.value)
+}
+
 function renderRadar(data) {
-  if (!radarRef.value) return
-  radarChart = radarChart || echarts.init(radarRef.value)
+  const radarChart = chartOf('radar', radarRef.value)
+  if (!radarChart) return
   const dims = data?.dimensions || {}
   const names = { study: '学业', behavior: '行为', interest: '兴趣', ability: '能力' }
   const keys = Object.keys(names)
@@ -609,8 +527,8 @@ function renderRadar(data) {
 }
 
 function renderTrend(data) {
-  if (!trendRef.value) return
-  trendChart = trendChart || echarts.init(trendRef.value)
+  const trendChart = chartOf('trend', trendRef.value)
+  if (!trendChart) return
   const series = data?.gpa_trend_series || []
   trendChart.setOption(
     {
@@ -640,30 +558,18 @@ function renderTrend(data) {
   )
 }
 
-function onResize() {
-  radarChart?.resize()
-  trendChart?.resize()
-}
-
-watch(autoRefresh, (on) => {
-  if (timer) clearInterval(timer)
-  timer = on ? setInterval(loadClass, 30000) : null
-})
+useAutoRefresh(autoRefresh, loadClass)
 
 onMounted(async () => {
   firstLoading.value = true
   await loadDirectory()
   await loadClass()
-  window.addEventListener('resize', onResize)
+  window.addEventListener('resize', resizeAll)
 })
 
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
-  window.removeEventListener('resize', onResize)
-  radarChart?.dispose()
-  trendChart?.dispose()
-  radarChart = null
-  trendChart = null
+  window.removeEventListener('resize', resizeAll)
+  disposeAll()
 })
 </script>
 

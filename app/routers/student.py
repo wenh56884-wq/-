@@ -5,15 +5,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from agents import campus_insight as campus_agent
 from agents import tools
 from agents.tools import ToolContext
 from app.auth import require_student
+from app.db_common import guard_tool_call
 
 router = APIRouter(prefix="/student", tags=["学生端"])
 
@@ -24,14 +26,9 @@ class CampusInsightIn(BaseModel):
     term: str | None = Field(default=None, max_length=20)
 
 
-def _guard(ctx: ToolContext, action: str, target: str, call) -> dict[str, Any]:
-    try:
-        result = call()
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    return result
+def _guard(ctx: ToolContext, action: str, target: str,
+           call: Callable[[], Any]) -> dict[str, Any]:
+    return guard_tool_call(call)
 
 
 @router.get("/warning")

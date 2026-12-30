@@ -257,6 +257,7 @@ import { computed, onMounted, ref } from 'vue'
 
 import http from '../api/http'
 import { parseJd } from '../utils/text'
+import { usePager } from './shared/pager'
 
 const keyword = ref('')
 const industry = ref('')
@@ -267,8 +268,8 @@ const includeClosed = ref(false)
 const loading = ref(false)
 const items = ref([])
 const total = ref(0)
-const page = ref(1)
 const pageSize = 20
+const { page, reload, onPage } = usePager(loadList)
 
 const stats = ref({})
 const lastSuccess = ref('')
@@ -326,21 +327,11 @@ async function loadList() {
   }
 }
 
-function reload() {
-  page.value = 1
-  loadList()
-}
-
 function toggleIndustry(value) {
   const next = String(value || '').trim()
   if (!next) return
   industry.value = industry.value === next ? '' : next
   reload()
-}
-
-function onPage(p) {
-  page.value = p
-  loadList()
 }
 
 async function openDetail(it) {

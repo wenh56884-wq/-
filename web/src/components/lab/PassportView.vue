@@ -138,6 +138,7 @@ import { useRouter } from 'vue-router'
 import { MarkPointComponent } from 'echarts/components'
 import echarts from '../../utils/echarts'
 import api from '../../api/http'
+import { formatScore as fmt, toNumber as num } from '../../utils/format'
 
 // 折线首末点标注需要 MarkPointComponent；utils/echarts.js 不在本任务改动范围，
 // 故按 CampusInsight.vue 的做法在本组件按需补注册（同一 core 实例，只增大本 chunk）。
@@ -202,17 +203,6 @@ const consistencyText = computed(() => {
   const n = num(growth.value?.consistency)
   return n === null ? '' : n.toFixed(2)
 })
-
-function num(value) {
-  if (value === null || value === undefined || value === '') return null
-  const n = Number(value)
-  return Number.isFinite(n) ? n : null
-}
-
-function fmt(value) {
-  const n = num(value)
-  return n === null ? '—' : n.toFixed(1)
-}
 
 function pct(value) {
   const n = num(value)

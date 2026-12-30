@@ -178,8 +178,9 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
-import http from '../../api/http'
+import { useLabPanel } from '../../composables/useLabPanel'
 import echarts from '../../utils/echarts'
+import { clampPct as pctOf, formatScore as fmt, hexToRgba, toNumber as numOf } from '../../utils/format'
 
 const props = defineProps({
   sessionId: { type: Number, required: true }
@@ -192,10 +193,14 @@ const TYPE_META = {
   unknown: { label: '证据不足', color: '#6b7280' }
 }
 
-const data = ref(null)
-const loading = ref(false)
-const error = ref('')
 const openUnmatched = ref([])
+const { data, loading, error, load } = useLabPanel(
+  () => props.sessionId,
+  'attribution',
+  () => {
+    openUnmatched.value = []
+  }
+)
 
 const tone = computed(() => TYPE_META[data.value?.type] || TYPE_META.unknown)
 const typeLabel = computed(() => data.value?.type_label || tone.value.label)
@@ -327,32 +332,6 @@ const typeStyle = computed(() => ({
   background: hexToRgba(tone.value.color, 0.12)
 }))
 
-function numOf(v) {
-  if (v === null || v === undefined || v === '') return null
-  const n = Number(v)
-  return Number.isFinite(n) ? n : null
-}
-
-function fmt(v) {
-  const n = numOf(v)
-  return n == null ? '—' : n.toFixed(1)
-}
-
-function pctOf(v) {
-  const n = numOf(v)
-  if (n == null) return null
-  return Math.min(100, Math.max(0, n))
-}
-
-function hexToRgba(hex, alpha) {
-  const h = String(hex || '').replace('#', '')
-  if (h.length !== 6) return `rgba(148, 163, 184, ${alpha})`
-  const r = parseInt(h.slice(0, 2), 16)
-  const g = parseInt(h.slice(2, 4), 16)
-  const b = parseInt(h.slice(4, 6), 16)
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`
-}
-
 function roundsOf(it) {
   const list = Array.isArray(it?.rounds) ? it.rounds : []
   return list.filter((r) => r !== null && r !== undefined && r !== '')
@@ -370,31 +349,6 @@ function verdictClass(verdict) {
   if (text.includes('良好')) return 'good'
   return 'flat'
 }
-
-async function load() {
-  if (!props.sessionId) return
-  loading.value = true
-  error.value = ''
-  try {
-    const { data: res } = await http.get(`/interview/lab/attribution/${Number(props.sessionId)}`)
-    data.value = res || null
-  } catch (err) {
-    data.value = null
-    error.value = err?.response?.data?.detail || err?.message || '请求失败'
-  } finally {
-    loading.value = false
-  }
-}
-
-watch(
-  () => props.sessionId,
-  () => {
-    data.value = null
-    openUnmatched.value = []
-    load()
-  },
-  { immediate: true }
-)
 
 // 趋势图：数据变化后等 DOM 更新（容器是 v-if 控制的）再初始化 / 重绘
 watch(trendPoints, async () => {

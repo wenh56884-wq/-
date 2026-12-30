@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import random
 import re
@@ -121,6 +122,37 @@ def _score_pairs(pairs: Sequence[tuple[Mapping, Mapping | None]],
         ans = (a or {}).get("学生回答")
         out.append(score_answer(ans, _rubric_of_q(o, job_skills), evidence))
     return out
+
+
+def _my_major_grade(cur: Any, ctx: ToolContext) -> tuple[Any, Any]:
+    """本人（登录态）的专业与年级；租户条件来自 JWT，查不到返回 (None, None)。"""
+    student = _one(cur, "SELECT `专业`,`年级` FROM `学生` WHERE `编号`=%s"
+                        " AND `租户编号`=%s", (ctx.student_id, ctx.tenant_id)) or {}
+    return student.get("专业"), student.get("年级")
+
+
+def _cohort_samples(cur: Any, major: Any, grade: Any) -> tuple[int, list[float]]:
+    """同专业同年级的样本：人数 + 每人最新一场总分（避免同一人反复刷分拉偏分布）。"""
+    if not (major and grade):
+        return 0, []
+    row = _one(cur, "SELECT COUNT(*) AS n FROM `学生` WHERE `专业`=%s AND `年级`=%s",
+               (major, grade))
+    cohort = int((row or {}).get("n") or 0)
+    samples = [float(r["total"]) for r in _rows(
+        cur,
+        "SELECT s.`总分` AS total FROM `面试会话` s"
+        " JOIN `学生` st ON st.`编号`=s.`学生编号`"
+        " WHERE st.`专业`=%s AND st.`年级`=%s AND s.`状态`='finished'"
+        "   AND s.`总分` IS NOT NULL"
+        "   AND s.`编号`=(SELECT MAX(s2.`编号`) FROM `面试会话` s2"
+        "               WHERE s2.`学生编号`=s.`学生编号` AND s2.`状态`='finished')",
+        (major, grade))]
+    return cohort, samples
+
+
+def _session_scores(ctxd: Mapping[str, Any]) -> list[dict | None]:
+    evidence = _evidence(ctxd["resume"], ctxd["snapshot"])
+    return _score_pairs(ctxd["pairs"], evidence, ctxd["job_skills"])
 
 
 def _dims_of(scores: Sequence[Mapping | None]) -> dict[str, float]:
@@ -292,19 +324,15 @@ def _printable_card(agg: Mapping[str, Any] | None, dims: Mapping[str, float],
 # ----------------------------------------------------------------
 @router.get("/panel/{sid}")
 def panel_review(sid: int, llm: bool = False, ctx: ToolContext = Depends(require_student)) -> dict:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             ctxd = _load_session(cur, sid, ctx)
-        evidence = _evidence(ctxd["resume"], ctxd["snapshot"])
-        scores = _score_pairs(ctxd["pairs"], evidence, ctxd["job_skills"])
+        scores = _session_scores(ctxd)
         result = review(scores, ctxd["outline"], ctxd["job_skills"])
         if llm and result.get("consensus", {}).get("score") is not None:
             result["consensus"]["summary"] = _panel_summary(result, ctxd)
         return {"session_id": sid, "job_title": ctxd["sess"].get("岗位名称"),
                 "panel": result, "job_skills": ctxd["job_skills"]}
-    finally:
-        conn.close()
 
 
 def _panel_summary(result: Mapping, ctxd: Mapping) -> str:
@@ -336,12 +364,10 @@ def _panel_summary(result: Mapping, ctxd: Mapping) -> str:
 # ----------------------------------------------------------------
 @router.get("/shadow/{sid}")
 def shadow_items(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             ctxd = _load_session(cur, sid, ctx)
-        evidence = _evidence(ctxd["resume"], ctxd["snapshot"])
-        scores = _score_pairs(ctxd["pairs"], evidence, ctxd["job_skills"])
+        scores = _session_scores(ctxd)
         terms = [str(t) for t in (ctxd["resume"].get("courses") or [])][:8]
         items = []
         for (o, a), s in zip(ctxd["pairs"], scores):
@@ -355,8 +381,6 @@ def shadow_items(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
                                                _rubric_of_q(o, ctxd["job_skills"]), terms),
             })
         return {"session_id": sid, "items": items}
-    finally:
-        conn.close()
 
 
 # ----------------------------------------------------------------
@@ -372,8 +396,7 @@ def expression(inp: ExpressionIn, ctx: ToolContext = Depends(require_student)) -
 # ----------------------------------------------------------------
 @router.get("/passport")
 def passport(target: str | None = None, ctx: ToolContext = Depends(require_student)) -> dict:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             sessions = _rows(
                 cur,
@@ -419,8 +442,6 @@ def passport(target: str | None = None, ctx: ToolContext = Depends(require_stude
                 "spread": float(review(scores, outline, skills).get("consensus", {}).get("spread") or 0),
             })
         return passport_engine.build_passport(rows, _target_of(target))
-    finally:
-        conn.close()
 
 
 def _target_of(raw: str | None) -> dict[str, float] | None:
@@ -446,13 +467,10 @@ def _target_of(raw: str | None) -> dict[str, float] | None:
 # ----------------------------------------------------------------
 @router.get("/attribution/{sid}")
 def attribution(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             ctxd = _load_session(cur, sid, ctx)
-            student = _one(cur, "SELECT `专业`,`年级` FROM `学生` WHERE `编号`=%s"
-                                " AND `租户编号`=%s", (ctx.student_id, ctx.tenant_id)) or {}
-            major, grade = student.get("专业"), student.get("年级")
+            major, grade = _my_major_grade(cur, ctx)
             courses = _rows(
                 cur,
                 "SELECT c.`编号` AS course_id, c.`课程名称` AS name, c.`学分` AS credit,"
@@ -469,8 +487,7 @@ def attribution(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
                         " FROM `成绩` g JOIN `学生` st ON st.`编号`=g.`学生编号`"
                         " WHERE st.`专业`=%s AND st.`年级`=%s", (major, grade)):
                     dist[int(r["cid"])].append(float(r["score"]))
-        evidence = _evidence(ctxd["resume"], ctxd["snapshot"])
-        scores = _score_pairs(ctxd["pairs"], evidence, ctxd["job_skills"])
+        scores = _session_scores(ctxd)
         # 失分趋势：本场焦点题型在最近最多 3 场有评分会话里的走势（只读会话/问答表）
         focus_type = _focus_type(ctxd["pairs"], scores)
         trend_sessions: list[dict[str, Any]] = []
@@ -511,8 +528,6 @@ def attribution(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
         result["trend"] = _build_trend(trend_sessions, trend_scores, focus_type)
         result["course_hint"] = _course_hints(result)
         return {"session_id": sid, "job_title": ctxd["sess"].get("岗位名称"), **result}
-    finally:
-        conn.close()
 
 
 # ----------------------------------------------------------------
@@ -529,30 +544,13 @@ _PROXY_HINTS = {
 
 @router.get("/peer/{sid}")
 def peer_bench(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             ctxd = _load_session(cur, sid, ctx)
-            student = _one(cur, "SELECT `专业`,`年级` FROM `学生` WHERE `编号`=%s"
-                                " AND `租户编号`=%s", (ctx.student_id, ctx.tenant_id)) or {}
-            major, grade = student.get("专业"), student.get("年级")
-            cohort = 0
-            samples: list[float] = []
+            major, grade = _my_major_grade(cur, ctx)
             proxy: dict[str, list[float]] = {k: [] for k in DIMS}
+            cohort, samples = _cohort_samples(cur, major, grade)
             if major and grade:
-                row = _one(cur, "SELECT COUNT(*) AS n FROM `学生` WHERE `专业`=%s AND `年级`=%s",
-                           (major, grade))
-                cohort = int((row or {}).get("n") or 0)
-                # 实测样本：同专业同年级每人最新一场（避免同一人反复刷分把分布拉偏）
-                samples = [float(r["total"]) for r in _rows(
-                    cur,
-                    "SELECT s.`总分` AS total FROM `面试会话` s"
-                    " JOIN `学生` st ON st.`编号`=s.`学生编号`"
-                    " WHERE st.`专业`=%s AND st.`年级`=%s AND s.`状态`='finished'"
-                    "   AND s.`总分` IS NOT NULL"
-                    "   AND s.`编号`=(SELECT MAX(s2.`编号`) FROM `面试会话` s2"
-                    "               WHERE s2.`学生编号`=s.`学生编号` AND s2.`状态`='finished')",
-                    (major, grade))]
                 # 代理样本：每个学生各维度相关课程均分 → 个体层面的分布
                 per_student: dict[int, dict[str, list[float]]] = defaultdict(lambda: {k: [] for k in DIMS})
                 for r in _rows(
@@ -569,8 +567,7 @@ def peer_bench(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
                     for dim, vals in dims.items():
                         if vals:
                             proxy[dim].append(round(sum(vals) / len(vals), 2))
-        evidence = _evidence(ctxd["resume"], ctxd["snapshot"])
-        scores = _score_pairs(ctxd["pairs"], evidence, ctxd["job_skills"])
+        scores = _session_scores(ctxd)
         dims = _dims_of(scores)
         agg = aggregate(scores, ctxd["outline"])
         result = peer_engine.benchmark(agg["total"] if agg else None, dims, samples, cohort,
@@ -583,8 +580,6 @@ def peer_bench(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
             # 分位原值保留（前端走势不断），只补口径提示
             payload["caveat"] = f"同专业已评分样本仅 {sample_size} 场，分位仅供参考"
         return payload
-    finally:
-        conn.close()
 
 
 # ----------------------------------------------------------------
@@ -592,12 +587,10 @@ def peer_bench(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
 # ----------------------------------------------------------------
 @router.get("/report-card/{sid}")
 def report_card(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             ctxd = _load_session(cur, sid, ctx)
-        evidence = _evidence(ctxd["resume"], ctxd["snapshot"])
-        scores = _score_pairs(ctxd["pairs"], evidence, ctxd["job_skills"])
+        scores = _session_scores(ctxd)
         panel = review(scores, ctxd["outline"], ctxd["job_skills"])
         agg = aggregate(scores, ctxd["outline"])
         problems = core_problems(scores, ctxd["outline"])
@@ -620,8 +613,6 @@ def report_card(sid: int, ctx: ToolContext = Depends(require_student)) -> dict:
             "printable": _printable_card(agg, dims, problems, gaps, plan),
             "expression": None,
         }
-    finally:
-        conn.close()
 
 
 # ----------------------------------------------------------------
@@ -656,8 +647,7 @@ def _group_speak(system: str, user: str) -> str:
 def group_start(inp: GroupStartIn, ctx: ToolContext = Depends(require_student)) -> dict:
     title, industry, skills = inp.job_title, inp.industry, list(inp.skills or [])
     if inp.job_id:
-        conn = _conn()
-        try:
+        with closing(_conn()) as conn:
             with conn.cursor() as cur:
                 job = _one(cur, "SELECT `岗位名称`,`行业`,`技能标签` FROM `岗位` WHERE `编号`=%s",
                            (inp.job_id,))
@@ -667,8 +657,6 @@ def group_start(inp: GroupStartIn, ctx: ToolContext = Depends(require_student)) 
                 if not skills:
                     raw = job.get("技能标签")
                     skills = json.loads(raw) if isinstance(raw, str) else list(raw or [])
-        finally:
-            conn.close()
     # 每场随机 seed：同一岗位不同场次换不同题型（模板 12 种），seed 固定仍可复现
     topic = group_engine.make_topic(title or "数据分析岗", industry, skills,
                                     seed=random.randrange(1 << 20))
@@ -866,13 +854,10 @@ def readiness_jobs(q: str | None = None, limit: int = 20,
     改成按「岗位技能里有多少项能从你的课程里找到影子」排序，把与你专业相关的岗位浮上来。
     """
     n = max(1, min(int(limit or 20), 50))
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             pool = _my_skill_pool(cur, ctx)
         rows = _all_jobs(conn)
-    finally:
-        conn.close()
 
     kw = str(q or "").strip().lower()
     scored: list[tuple[float, int, int, dict[str, Any]]] = []
@@ -897,8 +882,7 @@ def readiness_jobs(q: str | None = None, limit: int = 20,
 
 @router.post("/readiness")
 def readiness(inp: ReadinessIn, ctx: ToolContext = Depends(require_student)) -> dict:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             job_id = inp.job_id
             title, industry = inp.job_title, inp.industry
@@ -919,8 +903,6 @@ def readiness(inp: ReadinessIn, ctx: ToolContext = Depends(require_student)) -> 
             pool = _my_skill_pool(cur, ctx)
         catalog = _catalog_names(conn)
         jobs = _all_jobs(conn)
-    finally:
-        conn.close()
     job_title = title or "未命名岗位"
     result = readi_engine.assess(
         {"title": job_title, "industry": industry, "skills": skills},
@@ -988,8 +970,7 @@ def _calibration_pool(ctxd: Mapping[str, Any]) -> list[dict[str, Any]]:
 @router.get("/calibration/cases")
 def calibration_cases(sid: int | None = None,
                       ctx: ToolContext = Depends(require_student)) -> dict:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             if sid is None:
                 row = _one(cur, "SELECT `编号` FROM `面试会话` WHERE `学生编号`=%s AND `租户编号`=%s"
@@ -999,8 +980,6 @@ def calibration_cases(sid: int | None = None,
                     raise HTTPException(404, "还没有已完成的面试，先去答完一场再当面试官")
                 sid = int(row["编号"])
             ctxd = _load_session(cur, sid, ctx)
-    finally:
-        conn.close()
     items = []
     for it in _calibration_pool(ctxd):
         cands = calib_engine.build_candidates(it["question"], it["rubric"])
@@ -1013,12 +992,9 @@ def calibration_cases(sid: int | None = None,
 def calibration_judge(inp: CalibrationJudgeIn,
                       ctx: ToolContext = Depends(require_student)) -> dict:
     """标准分在这里重算（不信任前端传的答案），保证与学生真实面试同一把尺子。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             ctxd = _load_session(cur, int(inp.session_id), ctx)
-    finally:
-        conn.close()
     evidence = _evidence(ctxd["resume"], ctxd["snapshot"])
     blocks: list[dict[str, Any]] = []
     for it in _calibration_pool(ctxd):
@@ -1063,8 +1039,7 @@ def _target_job(jobs: Sequence[Mapping[str, Any]], pool: set[str],
 
 @router.get("/summary")
 def lab_summary(job_id: int | None = None, ctx: ToolContext = Depends(require_student)) -> dict:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             sessions = _rows(
                 cur,
@@ -1080,29 +1055,12 @@ def lab_summary(job_id: int | None = None, ctx: ToolContext = Depends(require_st
                              " AND `状态`='active' ORDER BY `版本号` DESC LIMIT 1",
                         (ctx.student_id, ctx.tenant_id))
             resume = _load_resume(cur, int(rrow["编号"]), ctx.tenant_id) if rrow else None
-            student = _one(cur, "SELECT `专业`,`年级` FROM `学生` WHERE `编号`=%s"
-                                " AND `租户编号`=%s", (ctx.student_id, ctx.tenant_id)) or {}
-            major, grade = student.get("专业"), student.get("年级")
-            cohort, samples = 0, []
-            if major and grade:
-                row = _one(cur, "SELECT COUNT(*) AS n FROM `学生` WHERE `专业`=%s AND `年级`=%s",
-                           (major, grade))
-                cohort = int((row or {}).get("n") or 0)
-                samples = [float(r["total"]) for r in _rows(
-                    cur,
-                    "SELECT s.`总分` AS total FROM `面试会话` s"
-                    " JOIN `学生` st ON st.`编号`=s.`学生编号`"
-                    " WHERE st.`专业`=%s AND st.`年级`=%s AND s.`状态`='finished'"
-                    "   AND s.`总分` IS NOT NULL"
-                    "   AND s.`编号`=(SELECT MAX(s2.`编号`) FROM `面试会话` s2"
-                    "               WHERE s2.`学生编号`=s.`学生编号` AND s2.`状态`='finished')",
-                    (major, grade))]
+            major, grade = _my_major_grade(cur, ctx)
+            cohort, samples = _cohort_samples(cur, major, grade)
         catalog = _catalog_names(conn)
         jobs = _all_jobs(conn)
         target = _target_job(jobs, pool, job_id)
         resume_text = _resume_text_of(resume)
-    finally:
-        conn.close()
 
     # ---- 目标岗位就绪度（与「岗位就绪」页同一把尺子）----
     ready_block: dict[str, Any] | None = None
@@ -1128,8 +1086,7 @@ def lab_summary(job_id: int | None = None, ctx: ToolContext = Depends(require_st
     latest_block: dict[str, Any] | None = None
     dims: dict[str, float] = {}
     if ctxd:
-        evidence = _evidence(ctxd["resume"], ctxd["snapshot"])
-        scores = _score_pairs(ctxd["pairs"], evidence, ctxd["job_skills"])
+        scores = _session_scores(ctxd)
         dims = _dims_of(scores)
         agg = aggregate(scores, ctxd["outline"])
         total = latest.get("总分")

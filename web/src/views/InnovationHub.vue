@@ -337,6 +337,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'v
 
 import { getInnovationOverview } from '../api/innovation'
 import echarts from '../utils/echarts'
+import { createChartRegistry } from './shared/chartRegistry'
 
 const data = ref(null)
 const loading = ref(true)
@@ -344,7 +345,7 @@ const error = ref('')
 
 const supplyRef = ref(null)
 const interestRef = ref(null)
-const charts = {}
+const { charts, chartOf, resizeAll, disposeAll } = createChartRegistry()
 const tableViews = reactive({ supply: false, interest: false })
 const sortState = reactive({
   supply: { key: 'count', dir: 'desc' },
@@ -607,12 +608,6 @@ function indigoRamp(ratio) {
   return INDIGO_RAMP[index]
 }
 
-function chartOf(key, el) {
-  if (!el) return null
-  if (!charts[key]) charts[key] = echarts.init(el)
-  return charts[key]
-}
-
 function renderHeatmap() {
   const chart = chartOf('supply', supplyRef.value)
   if (!chart) return
@@ -862,10 +857,6 @@ function renderAll() {
   nextTick(() => renderMap())
 }
 
-function onResize() {
-  Object.values(charts).forEach((chart) => chart?.resize())
-}
-
 async function load() {
   loading.value = true
   error.value = ''
@@ -886,18 +877,17 @@ async function load() {
 
 onMounted(async () => {
   await load()
-  window.addEventListener('resize', onResize)
+  window.addEventListener('resize', resizeAll)
   motionQuery?.addEventListener?.('change', onMotionChange)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', onResize)
+  window.removeEventListener('resize', resizeAll)
   motionQuery?.removeEventListener?.('change', onMotionChange)
   clearTimeout(revealFallback)
   revealObserver?.disconnect()
   revealObserver = null
-  Object.values(charts).forEach((chart) => chart?.dispose())
-  Object.keys(charts).forEach((key) => delete charts[key])
+  disposeAll()
 })
 </script>
 

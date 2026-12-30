@@ -264,18 +264,10 @@ import { candidateDetail, contactCandidate, contactStatus } from '../api/enterpr
 import { errorMessage } from '../api/http'
 import RouteHero from '../components/brand/RouteHero.vue'
 import StatePanel from '../components/common/StatePanel.vue'
+import { dimLabel, displayScore } from './shared/matchDims'
 
 const route = useRoute()
 const router = useRouter()
-
-const DIM_LABELS = {
-  major_match: '专业匹配',
-  gpa_gate: '成绩门槛',
-  skill_cover: '技能覆盖',
-  interest_fit: '意向契合',
-  soft_skills: '软技能',
-  potential: '潜力'
-}
 
 const candidateKey = ref('')
 const loading = ref(true)
@@ -308,18 +300,6 @@ const heroStats = computed(() => [
     value: detail.value === null ? '—' : detail.value?.candidate?.contact_allowed ? '可联系' : '仅画像'
   }
 ])
-
-function displayScore(value) {
-  // 原样展示：不做四舍五入、不换算；仅把「无值」统一显示为 —（0 是有效值，照常显示）
-  if (value === null || value === undefined) return '—'
-  if (typeof value === 'number' && Number.isNaN(value)) return '—'
-  if (typeof value === 'string' && value.trim() === '') return '—'
-  return value
-}
-
-function dimLabel(key) {
-  return DIM_LABELS[key] || key
-}
 
 async function load() {
   loading.value = true

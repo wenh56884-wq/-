@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import importlib
 import time
 import uuid
 
@@ -220,30 +221,14 @@ def create_app() -> FastAPI:
     # 因此不会影响 /chat/stream 的 SSE 和视频/字体。
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 
-    app.include_router(applications_router.router)
-    app.include_router(assessment_router.router)
-    app.include_router(teacher_router.router)
-    app.include_router(student_router.router)
-    app.include_router(career_router.router)
-    app.include_router(elective_router.router)
-    app.include_router(forecast_router.router)
-    app.include_router(grades_router.router)
-    app.include_router(innovation_router.router)
-    app.include_router(enterprise_router.router)
-    app.include_router(exam_router.router)
-    app.include_router(cert_router.router)
-    app.include_router(export_router.router)
-    app.include_router(job_router.router)
-    app.include_router(interview_router.router)
-    app.include_router(interview_lab_router.router)
-    app.include_router(kg_router.router)
-    app.include_router(qb_router.router)
-    app.include_router(kb_router.router)
-    app.include_router(chat_router.router)
-    app.include_router(web_router.router)
-    app.include_router(workflow_router.router)
-    app.include_router(pet_router.router)
-    app.include_router(notifications_router.router)
+    for module_router in (
+        applications_router, assessment_router, teacher_router, student_router, career_router,
+        elective_router, forecast_router, grades_router, innovation_router, enterprise_router,
+        exam_router, cert_router, export_router, job_router, interview_router,
+        interview_lab_router, kg_router, qb_router, kb_router, chat_router,
+        web_router, workflow_router, pet_router, notifications_router,
+    ):
+        app.include_router(module_router.router)
 
     @app.middleware("http")
     async def audit_middleware(request: Request, call_next):
@@ -424,48 +409,28 @@ def create_app() -> FastAPI:
 
 app = create_app()
 
+
+def _start_background_task(module_path: str, func_name: str, label: str) -> None:
+    """导入并启动一个后台任务；任何异常只记日志，不拖垮接口服务。"""
+    try:
+        module = importlib.import_module(module_path)
+        getattr(module, func_name)()
+    except Exception:  # 建表/同步异常不能拖垮接口服务
+        logger.exception("%s", label)
+
+
 # 建 AI 宠物陪伴表（幂等）；MySQL 未就绪时跳过，宠物降级为内存模式
-try:
-    from app.routers.pet import init_db as _init_pet_db
-
-    _init_pet_db()
-except Exception:  # 建表异常不能拖垮接口服务
-    logger.exception("pet db init failed")
-
+_start_background_task("app.routers.pet", "init_db", "pet db init failed")
 # 后台定时同步：官方一发布新竞赛通知就自动入库，学生端随即看到未读推送
-try:
-    from app.competition_sync import start_background_sync
-
-    start_background_sync()
-except Exception:  # 同步模块异常不能拖垮接口服务
-    logger.exception("competition sync startup failed")
-
+_start_background_task("app.competition_sync", "start_background_sync", "competition sync startup failed")
 # 后台日更：招考公告（考公 / 考编 / 考研）每天抓一次并增量入库
 # 间隔由 RECRUIT_SYNC_HOURS 控制（默认 24 小时 = 每天；0 关闭）
-try:
-    from app.recruit_sync import start_background_sync as start_recruit_sync
-
-    start_recruit_sync()
-except Exception:
-    logger.exception("recruit sync startup failed")
-
+_start_background_task("app.recruit_sync", "start_background_sync", "recruit sync startup failed")
 # 后台同步：国考职位（《招考简章》年度数据）定期增量入库
 # 间隔由 GUOKAO_SYNC_HOURS 控制（默认 24 小时 = 每天；0 关闭）
-try:
-    from app.guokao_sync import start_background_sync as start_guokao_sync
-
-    start_guokao_sync()
-except Exception:
-    logger.exception("guokao sync startup failed")
-
-
+_start_background_task("app.guokao_sync", "start_background_sync", "guokao sync startup failed")
 # 后台推送：仅扫描既有未读水位里的真实通知；未配置 VAPID 时静默跳过
-try:
-    from app.push_sender import start_background_dispatch
-
-    start_background_dispatch()
-except Exception:
-    logger.exception("web push dispatch startup failed")
+_start_background_task("app.push_sender", "start_background_dispatch", "web push dispatch startup failed")
 
 
 if __name__ == "__main__":  # pragma: no cover

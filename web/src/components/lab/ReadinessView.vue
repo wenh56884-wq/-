@@ -256,6 +256,7 @@
 import { computed, onUnmounted, ref } from 'vue'
 
 import http from '../../api/http'
+import { formatScore as fmt, hexToRgba, toNumber as numOf } from '../../utils/format'
 
 // 状态五色与筛选 chip，顺序固定 proven → hidden → claimed → weak → gap
 const STATUS_META = {
@@ -298,17 +299,6 @@ const copiedIndex = ref(-1)
 let copyTimer = null
 
 // ---- 工具函数 ----
-function numOf(v) {
-  if (v === null || v === undefined || v === '') return null
-  const n = Number(v)
-  return Number.isFinite(n) ? n : null
-}
-
-function fmt(v) {
-  const n = numOf(v)
-  return n == null ? '—' : n.toFixed(1)
-}
-
 // 分位文案必须与后端 engine/readiness._top_txt 同口径：
 // 满分直接算 100-p 会变成「专业前 0%」，垫底会变成「专业前 90%」，都会误导。
 function pctText(p) {
@@ -322,15 +312,6 @@ function pctText(p) {
 function topSkills(j) {
   const list = Array.isArray(j?.skills) ? j.skills : []
   return list.slice(0, 3).filter(Boolean)
-}
-
-function hexToRgba(hex, alpha) {
-  const h = String(hex || '').replace('#', '')
-  if (h.length !== 6) return `rgba(148, 163, 184, ${alpha})`
-  const r = parseInt(h.slice(0, 2), 16)
-  const g = parseInt(h.slice(2, 4), 16)
-  const b = parseInt(h.slice(4, 6), 16)
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
 // ---- 岗位搜索（debounce 400ms）----

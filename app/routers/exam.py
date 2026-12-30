@@ -9,28 +9,36 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from typing import Any
 
+import pymysql
 from fastapi import APIRouter, HTTPException, Query
 
+from app.db_common import mysql_conn
+
 router = APIRouter(prefix="/exam", tags=["招考信息"])
+
+_NOTICE_LIST_FIELDS = (
+    "`编号` AS id, `考试类型` AS exam_type, `来源` AS source, "
+    "`标题` AS title, `招录单位` AS org_name, `地区` AS region, "
+    "`学历要求` AS education_req, `学位要求` AS degree_req, "
+    "`专业要求` AS major_req, `年龄要求` AS age_req, "
+    "`政治面貌要求` AS political_req, `经历要求` AS exp_req, "
+    "`证书要求` AS cert_req, `其他要求` AS other_req, "
+    "`招录人数` AS headcount, `发布日期` AS publish_date, "
+    "`报名开始` AS signup_start, `报名截止` AS signup_end, "
+    "`考试日期` AS exam_date, `原文链接` AS detail_url, `状态` AS status, "
+)
+
 
 _EXAM_TYPES = {"civil", "institution", "postgraduate"}
 _TYPE_LABEL = {"civil": "考公", "institution": "考编", "postgraduate": "考研"}
 
 
-def _conn():
+def _conn() -> pymysql.connections.Connection:
     """取 MySQL 连接（DictCursor：按列名取值，避免位置索引写错）。"""
-    import pymysql
-
-    from app.config import get_settings
-
-    s = get_settings()
-    return pymysql.connect(
-        host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-        password=s.mysql_password, database=s.mysql_db, charset="utf8mb4",
-        cursorclass=pymysql.cursors.DictCursor,
-    )
+    return mysql_conn()
 
 
 def _row_to_dict(row: dict[str, Any]) -> dict[str, Any]:
@@ -84,30 +92,19 @@ def list_notices(
         where.append("`状态` <> 'closed'")
 
     cond = " AND ".join(where)
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(f"SELECT COUNT(*) AS n FROM `招考公告` WHERE {cond}", params)
             total = int(cur.fetchone()["n"])
             cur.execute(
-                "SELECT `编号` AS id, `考试类型` AS exam_type, `来源` AS source, "
-                "`标题` AS title, `招录单位` AS org_name, `地区` AS region, "
-                "`学历要求` AS education_req, `学位要求` AS degree_req, "
-                "`专业要求` AS major_req, `年龄要求` AS age_req, "
-                "`政治面貌要求` AS political_req, `经历要求` AS exp_req, "
-                "`证书要求` AS cert_req, `其他要求` AS other_req, "
-                "`招录人数` AS headcount, `发布日期` AS publish_date, "
-                "`报名开始` AS signup_start, `报名截止` AS signup_end, "
-                "`考试日期` AS exam_date, `原文链接` AS detail_url, `状态` AS status, "
-                "`首次发现时间` AS first_seen_at, `最近发现时间` AS last_seen_at "
+                "SELECT " + _NOTICE_LIST_FIELDS
+                + "`首次发现时间` AS first_seen_at, `最近发现时间` AS last_seen_at "
                 f"FROM `招考公告` WHERE {cond} "
                 "ORDER BY (`发布日期` IS NULL), `发布日期` DESC, `编号` DESC "
                 "LIMIT %s OFFSET %s",
                 [*params, page_size, (page - 1) * page_size],
             )
             rows = [_row_to_dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
 
     return {
         "total": total,
@@ -120,27 +117,16 @@ def list_notices(
 @router.get("/notices/{notice_id}")
 def get_notice(notice_id: int) -> dict[str, Any]:
     """单条公告详情（含正文原文，便于核对要求）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT `编号` AS id, `考试类型` AS exam_type, `来源` AS source, "
-                "`标题` AS title, `招录单位` AS org_name, `地区` AS region, "
-                "`学历要求` AS education_req, `学位要求` AS degree_req, "
-                "`专业要求` AS major_req, `年龄要求` AS age_req, "
-                "`政治面貌要求` AS political_req, `经历要求` AS exp_req, "
-                "`证书要求` AS cert_req, `其他要求` AS other_req, "
-                "`招录人数` AS headcount, `发布日期` AS publish_date, "
-                "`报名开始` AS signup_start, `报名截止` AS signup_end, "
-                "`考试日期` AS exam_date, `原文链接` AS detail_url, `状态` AS status, "
-                "`正文原文` AS raw_text, `首次发现时间` AS first_seen_at, "
+                "SELECT " + _NOTICE_LIST_FIELDS
+                + "`正文原文` AS raw_text, `首次发现时间` AS first_seen_at, "
                 "`最近发现时间` AS last_seen_at "
                 "FROM `招考公告` WHERE `编号` = %s AND `租户编号` = %s",
                 (notice_id, 1),
             )
             row = cur.fetchone()
-    finally:
-        conn.close()
     if not row:
         raise HTTPException(status_code=404, detail="公告不存在")
     return _row_to_dict(row)
@@ -199,8 +185,7 @@ def _position_where(year: int, keyword: str, dept: str, education: str,
 @router.get("/positions/facets")
 def position_facets(year: int | None = Query(default=None)) -> dict[str, Any]:
     """职位筛选器与总量：年度、分类、部门、学历、政治面貌、工作地点。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             latest = _latest_position_year(cur)
             if latest is None:
@@ -242,8 +227,6 @@ def position_facets(year: int | None = Query(default=None)) -> dict[str, Any]:
                 "places": facet("工作地点"),
                 "source_url": (source or {}).get("u") or "",
             }
-    finally:
-        conn.close()
     return out
 
 
@@ -262,8 +245,7 @@ def list_positions(
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> dict[str, Any]:
     """国考职位分页查询：返回职位明细 + 命中总数 + 招录人数合计。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             latest = _latest_position_year(cur)
             if latest is None:
@@ -284,8 +266,6 @@ def list_positions(
                 "ORDER BY `招考人数` DESC, `编号` ASC LIMIT %s OFFSET %s",
                 [*params, page_size, (page - 1) * page_size])
             items = [dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
     return {
         "year": use_year,
         "total": int(totals["n"]),
@@ -299,8 +279,7 @@ def list_positions(
 @router.get("/positions/{position_id}")
 def get_position(position_id: int) -> dict[str, Any]:
     """单条职位详情（全部原文要求 + 官方专题链接）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT `编号` AS id, `年度` AS year, `来源` AS source, "
@@ -324,8 +303,6 @@ def get_position(position_id: int) -> dict[str, Any]:
                 "FROM `国考职位` WHERE `编号` = %s AND `租户编号` = %s",
                 (position_id, 1))
             row = cur.fetchone()
-    finally:
-        conn.close()
     if not row:
         raise HTTPException(status_code=404, detail="职位不存在")
     out = dict(row)
@@ -338,8 +315,7 @@ def get_position(position_id: int) -> dict[str, Any]:
 @router.get("/stats")
 def stats() -> dict[str, Any]:
     """各类型条数与数据新鲜度（最后一次成功抓取时间）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT `考试类型` AS exam_type, COUNT(*) AS n, "
@@ -359,8 +335,6 @@ def stats() -> dict[str, Any]:
                 "WHERE `是否成功` = 1 AND `目标` IN ('civil','institution','postgraduate')"
             )
             last = cur.fetchone()["last_ok"]
-    finally:
-        conn.close()
     return {
         "by_type": by_type,
         "last_success_at": last.isoformat(sep=" ") if hasattr(last, "isoformat") else last,

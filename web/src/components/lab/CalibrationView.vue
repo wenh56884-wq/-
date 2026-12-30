@@ -190,6 +190,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import http from '../../api/http'
+import { formatScore as fmt, toNumber as toNum } from '../../utils/format'
 
 const PERSONA_LABELS = { talker: '话术型', doer: '实干型', vague: '空转型' }
 const PERSONA_COLORS = { talker: '#fb923c', doer: '#34d399', vague: '#6b7280' }
@@ -334,17 +335,6 @@ function rankOf(c) {
 function rankNum(v) {
   const n = Number(v)
   return Number.isFinite(n) ? n : 99
-}
-
-function toNum(v) {
-  if (v === null || v === undefined || v === '') return null
-  const n = Number(v)
-  return Number.isFinite(n) ? n : null
-}
-
-function fmt(v) {
-  const n = toNum(v)
-  return n == null ? '—' : n.toFixed(1)
 }
 
 function deltaOf(myRank, standardRank) {

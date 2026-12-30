@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import date, datetime
 from typing import Any
 
@@ -14,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from agents.tools import ToolContext
 from app.auth import require_student, require_teacher
-from app.config import get_settings
+from app.db_common import fetch_all, fetch_one, mysql_conn
 
 router = APIRouter(prefix="/applications", tags=["applications"])
 
@@ -39,21 +40,7 @@ CLASS_CAVEAT = "仅统计学生自行录入的投递记录，不代表学校就�
 
 
 def _conn() -> pymysql.connections.Connection:
-    s = get_settings()
-    return pymysql.connect(host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-                           password=s.mysql_password, database=s.mysql_db,
-                           charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
-
-
-def _one(cur, sql: str, params: tuple) -> dict[str, Any] | None:
-    cur.execute(sql, params)
-    row = cur.fetchone()
-    return dict(row) if row else None
-
-
-def _rows(cur, sql: str, params: tuple) -> list[dict[str, Any]]:
-    cur.execute(sql, params)
-    return [dict(r) for r in cur.fetchall()]
+    return mysql_conn()
 
 
 # ----------------------------------------------------------------
@@ -61,16 +48,13 @@ def _rows(cur, sql: str, params: tuple) -> list[dict[str, Any]]:
 # ----------------------------------------------------------------
 def _student_no(ctx: ToolContext) -> str:
     """把登录态里的 student_id 反查成本人学号；不属于本租户即 403。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            row = _one(cur, "SELECT `学号` FROM `学生` WHERE `租户编号`=%s AND `编号`=%s",
+            row = fetch_one(cur, "SELECT `学号` FROM `学生` WHERE `租户编号`=%s AND `编号`=%s",
                        (ctx.tenant_id, ctx.student_id))
         if not row:
             raise HTTPException(403, "登录态中的学生身份不属于当前租户")
         return str(row["学号"])
-    finally:
-        conn.close()
 
 
 def _fmt_date(value: Any) -> str | None:
@@ -116,28 +100,16 @@ def _status_or_default(value: Any) -> str:
     return text
 
 
-def _clean_company(value: Any) -> str:
+def _clean_required_text(value: Any, message: str, limit: int = 120) -> str:
     text = str(value or "").strip()
     if not text:
-        raise HTTPException(422, "公司名称不能为空")
-    return text[:120]
+        raise HTTPException(422, message)
+    return text[:limit]
 
 
-def _clean_title(value: Any) -> str:
+def _clean_optional_text(value: Any, limit: int) -> str | None:
     text = str(value or "").strip()
-    if not text:
-        raise HTTPException(422, "岗位名称不能为空")
-    return text[:120]
-
-
-def _clean_note(value: Any) -> str | None:
-    text = str(value or "").strip()
-    return text[:500] if text else None
-
-
-def _clean_job_id(value: Any) -> str | None:
-    text = str(value or "").strip()
-    return text[:64] if text else None
+    return text[:limit] if text else None
 
 
 # ----------------------------------------------------------------
@@ -174,18 +146,15 @@ class ApplyPatchIn(BaseModel):
 def my_applications(ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
     """本人投递列表 + 漏斗条目数；无记录时 total=0、funnel 全 0（真实的 0）。"""
     student_no = _student_no(ctx)
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            rows = _rows(
+            rows = fetch_all(
                 cur,
                 "SELECT `编号`,`公司名称`,`岗位名称`,`渠道`,`投递日期`,`状态`,"
                 "`状态更新日期`,`备注`,`岗位编号`,`更新时间` FROM `投递记录` "
                 "WHERE `租户ID`=%s AND `学号`=%s "
                 "ORDER BY `投递日期` DESC, `编号` DESC",
                 (ctx.tenant_id, student_no))
-    finally:
-        conn.close()
 
     funnel = {key: 0 for key, _label in FUNNEL_FIELDS}
     items: list[dict[str, Any]] = []
@@ -219,16 +188,15 @@ def create_application(inp: ApplyIn,
                        ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
     """录入一条投递；租户/学号强制取登录态，body 里给了也忽略。"""
     student_no = _student_no(ctx)
-    company = _clean_company(inp.company)
-    title = _clean_title(inp.title)
+    company = _clean_required_text(inp.company, "公司名称不能为空")
+    title = _clean_required_text(inp.title, "岗位名称不能为空")
     channel = _channel_or_default(inp.channel)
     status = _status_or_default(inp.status)
     applied_on = _parse_day(inp.applied_on) if str(inp.applied_on or "").strip() else _today()
-    note = _clean_note(inp.note)
-    job_id = _clean_job_id(inp.job_id)
+    note = _clean_optional_text(inp.note, 500)
+    job_id = _clean_optional_text(inp.job_id, 64)
 
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO `投递记录`(`租户ID`,`学号`,`岗位编号`,`公司名称`,`岗位名称`,"
@@ -237,14 +205,12 @@ def create_application(inp: ApplyIn,
                  channel, applied_on, status, note))
             record_id = int(cur.lastrowid)
         conn.commit()
-    finally:
-        conn.close()
     return {"ok": True, "id": record_id}
 
 
 def _owned_row(cur, record_id: int, ctx: ToolContext, student_no: str) -> dict[str, Any]:
     """按编号取记录：不存在 404，非本人 403（先查再判，才能区分两种错）。"""
-    row = _one(cur, "SELECT * FROM `投递记录` WHERE `编号`=%s", (record_id,))
+    row = fetch_one(cur, "SELECT * FROM `投递记录` WHERE `编号`=%s", (record_id,))
     if not row:
         raise HTTPException(404, "投递记录不存在")
     if int(row["租户ID"]) != int(ctx.tenant_id) or str(row["学号"]) != student_no:
@@ -259,22 +225,23 @@ def update_application(record_id: int, inp: ApplyPatchIn,
     student_no = _student_no(ctx)
     provided = set(inp.model_fields_set)
 
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             row = _owned_row(cur, record_id, ctx, student_no)
             old_status = str(row.get("状态") or "")
 
-            company = _clean_company(inp.company) if "company" in provided else str(row["公司名称"])
-            title = _clean_title(inp.title) if "title" in provided else str(row["岗位名称"])
+            company = (_clean_required_text(inp.company, "公司名称不能为空")
+                       if "company" in provided else str(row["公司名称"]))
+            title = (_clean_required_text(inp.title, "岗位名称不能为空")
+                     if "title" in provided else str(row["岗位名称"]))
             channel = _channel_or_default(inp.channel) if "channel" in provided else str(row["渠道"])
             applied_on = _parse_day(inp.applied_on) if "applied_on" in provided \
                 else _fmt_date(row["投递日期"])
             if "status" in provided and not str(inp.status or "").strip():
                 raise HTTPException(422, f"状态只能是 {'/'.join(STATUSES)}")
             status = _status_or_default(inp.status) if "status" in provided else old_status
-            note = _clean_note(inp.note) if "note" in provided else row.get("备注")
-            job_id = _clean_job_id(inp.job_id) if "job_id" in provided else row.get("岗位编号")
+            note = _clean_optional_text(inp.note, 500) if "note" in provided else row.get("备注")
+            job_id = _clean_optional_text(inp.job_id, 64) if "job_id" in provided else row.get("岗位编号")
             status_changed = "status" in provided and status != old_status
             status_on = row.get("状态更新日期")
             if status_changed:
@@ -302,8 +269,6 @@ def update_application(record_id: int, inp: ApplyPatchIn,
                  "note" in provided, note,
                  record_id, ctx.tenant_id, student_no))
         conn.commit()
-    finally:
-        conn.close()
     return {"ok": True, "id": record_id, "status": status}
 
 
@@ -312,15 +277,12 @@ def delete_application(record_id: int,
                        ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
     """删除本人投递；不存在 404，非本人 403。"""
     student_no = _student_no(ctx)
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             _owned_row(cur, record_id, ctx, student_no)
             cur.execute("DELETE FROM `投递记录` WHERE `编号`=%s AND `租户ID`=%s AND `学号`=%s",
                         (record_id, ctx.tenant_id, student_no))
         conn.commit()
-    finally:
-        conn.close()
     return {"ok": True}
 
 
@@ -341,10 +303,9 @@ def class_applications(class_id: str | None = Query(default=None),
     join = (" FROM `投递记录` a JOIN `学生` s "
             "ON s.`学号`=a.`学号` AND s.`租户编号`=a.`租户ID`")
 
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
-            rows = _rows(
+            rows = fetch_all(
                 cur,
                 "SELECT s.`学号` AS student_no, s.`姓名` AS name, s.`班级` AS class_name,"
                 " SUM(CASE WHEN a.`状态`='已投递' THEN 1 ELSE 0 END) AS applied,"
@@ -353,13 +314,11 @@ def class_applications(class_id: str | None = Query(default=None),
                 + join + " WHERE " + where +
                 " GROUP BY s.`学号`, s.`姓名`, s.`班级` ORDER BY s.`学号`",
                 tuple(params))
-            status_rows = _rows(
+            status_rows = fetch_all(
                 cur,
                 "SELECT a.`状态` AS status, COUNT(*) AS cnt" + join +
                 " WHERE " + where + " GROUP BY a.`状态`",
                 tuple(params))
-    finally:
-        conn.close()
 
     funnel = {key: 0 for key, _label in FUNNEL_FIELDS}
     for r in status_rows:

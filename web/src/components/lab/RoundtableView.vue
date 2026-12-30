@@ -201,6 +201,8 @@ import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 
 import http from '../../api/http'
 import ReportCard from './ReportCard.vue'
+import { avatarStyle } from './panelAvatar'
+import { formatScore as fmt, initialOf as initial } from '../../utils/format'
 
 const props = defineProps({
   sessionId: { type: Number, required: true },
@@ -229,12 +231,6 @@ const SPREAD_PLAIN = {
   分歧可控: '不同视角看到的东西基本一致',
   分歧明显: '三方关注点差异较大，建议对照着看',
   严重分歧: '三方结论差距很大，优先看各自最在意的那一项'
-}
-
-const AVATAR_GRADIENT = {
-  tech: 'linear-gradient(135deg, #1d4ed8 0%, #38bdf8 100%)',
-  hr: 'linear-gradient(135deg, #0f766e 0%, #2dd4bf 100%)',
-  pressure: 'linear-gradient(135deg, #b91c1c 0%, #fb923c 100%)'
 }
 
 const panelists = computed(() => review.value?.panelists || [])
@@ -283,12 +279,6 @@ const divergenceText = computed(() => {
 const chainNodes = computed(() => card.value?.probe_chain || [])
 const hasProbe = computed(() => chainNodes.value.some((n) => n && n.is_probe))
 
-function fmt(v) {
-  if (v === null || v === undefined || v === '') return '—'
-  const n = Number(v)
-  return Number.isFinite(n) ? n.toFixed(1) : '—'
-}
-
 function signed(v) {
   if (v === null || v === undefined || v === '') return '—'
   const n = Number(v)
@@ -325,15 +315,6 @@ function roundClass(score) {
   if (n >= 78) return 'good'
   if (n >= 62) return 'mid'
   return 'low'
-}
-
-function avatarStyle(p) {
-  return { background: AVATAR_GRADIENT[p?.id] || 'linear-gradient(135deg, #334155 0%, #64748b 100%)' }
-}
-
-function initial(p) {
-  const name = String(p?.name || p?.title || '?').trim()
-  return name.charAt(0) || '?'
 }
 
 // 后端 gap 已带「漏掉：」前缀时不再重复拼接

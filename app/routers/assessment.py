@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from typing import Any
 
@@ -14,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from app.audit import audit_event
 from app.auth import require_student
-from app.config import get_settings
+from app.db_common import mysql_conn
 from agents.tools import ToolContext
 from engine import assessment as assess
 
@@ -28,24 +29,18 @@ class AnswersIn(BaseModel):
 
 
 def _conn() -> pymysql.connections.Connection:
-    s = get_settings()
-    return pymysql.connect(host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-                           password=s.mysql_password, database=s.mysql_db,
-                           charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
+    return mysql_conn()
 
 
 @router.get("/questions")
 def get_questions(ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
     """取启用中的全部测评题（选项与分值一并下发，分值供前端本地即时计分预览）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT `编号`,`类别`,`维度`,`题面`,`选项`,`选项分值` "
                 "FROM `测评题目` WHERE `是否启用`=1 ORDER BY `排序` ASC")
             rows = [dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
 
     questions: list[dict[str, Any]] = []
     for r in rows:
@@ -68,14 +63,11 @@ def submit_answers(body: AnswersIn,
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail="答案不能为空")
 
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT `编号`,`维度`,`选项分值` FROM `测评题目` WHERE `是否启用`=1")
             rows = [dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
 
     questions = [{
         "id": int(r["编号"]),
@@ -85,8 +77,7 @@ def submit_answers(body: AnswersIn,
 
     result = assess.score_answers(questions, body.answers)
 
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO `测评结果` (`租户编号`,`学生编号`,`答案`,`维度得分`,`总分`,`满分`,`复合能力`) "
@@ -98,8 +89,6 @@ def submit_answers(body: AnswersIn,
                  json.dumps(result["abilities"], ensure_ascii=False)))
             result_id = int(cur.lastrowid)
         conn.commit()
-    finally:
-        conn.close()
 
     audit_event(tenant_id=ctx.tenant_id, actor_type=ctx.actor_type,
                 actor_id=ctx.student_id,
@@ -120,8 +109,7 @@ def submit_answers(body: AnswersIn,
 @router.get("/results")
 def my_results(ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
     """查本人历史测评结果（按时间倒序，最多 20 条）。"""
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT `编号`,`维度得分`,`总分`,`满分`,`复合能力`,`创建时间` "
@@ -129,8 +117,6 @@ def my_results(ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
                 "ORDER BY `创建时间` DESC LIMIT 20",
                 (int(ctx.tenant_id), int(ctx.student_id)))
             rows = [dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
 
     results: list[dict[str, Any]] = []
     for r in rows:

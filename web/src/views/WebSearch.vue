@@ -89,6 +89,7 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import http from '../api/http'
+import { hostOf } from './shared/url'
 
 // embedded=true 时由 AI 助手页嵌入，去掉自身 .bento-page 内边距（父级已提供），避免双重留白
 defineProps({ embedded: { type: Boolean, default: false } })
@@ -127,14 +128,6 @@ const emptyText = computed(() => {
   if (data.value.error) return data.value.error
   return '没有搜到结果，换个说法试试'
 })
-
-function hostOf(url) {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '')
-  } catch (err) {
-    return ''
-  }
-}
 
 function useQuick(text) {
   query.value = text

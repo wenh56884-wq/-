@@ -5,16 +5,16 @@
 
 from __future__ import annotations
 
-import time
+from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from agents import tools
 from agents.tools import ToolContext
-from app.audit import audit_event
 from app.auth import require_student
+from app.db_common import student_action_guard
 
 router = APIRouter(prefix="/elective", tags=["选课推荐"])
 
@@ -28,26 +28,9 @@ class AdviseIn(BaseModel):
     top_n: int = Field(default=8, ge=1, le=20)
 
 
-def _guard(ctx: ToolContext, action: str, call):
+def _guard(ctx: ToolContext, action: str, call: Callable[[], Any]) -> Any:
     """统一守卫：把引擎/模型异常翻译成 HTTP 语义（与 career.py 同口径）。"""
-    if not ctx.student_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="缺少学生身份")
-    started = time.perf_counter()
-    try:
-        return call()
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=f"模型调用失败：{exc}")
-    finally:
-        audit_event(
-            tenant_id=ctx.tenant_id, actor_type=ctx.actor_type,
-            actor_id=ctx.student_id,
-            action=f"elective.{action}", target=str(ctx.student_id),
-            duration_ms=(time.perf_counter() - started) * 1000,
-        )
+    return student_action_guard(ctx, "elective", action, call)
 
 
 @router.get("/advice")

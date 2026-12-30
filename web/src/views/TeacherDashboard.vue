@@ -437,30 +437,29 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
-import echarts from '../utils/echarts'
 
 import http from '../api/http'
 import router from '../router'
 import CountNumber from '../components/CountNumber.vue'
 import RouteHero from '../components/brand/RouteHero.vue'
 import RiskSandbox from '../components/teacher/RiskSandbox.vue'
+import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { useClock } from '../composables/useSystemStatus'
-import { useReveal } from '../composables/useReveal'
+import { askAI } from './shared/askAi'
+import { createChartRegistry } from './shared/chartRegistry'
+import { majorLabel, rememberClass, useClassCascade } from './shared/classCascade'
+import { pctHyphen as fmtRate } from './shared/format'
+import { usePageReveal } from './shared/pageReveal'
+import { fetchTeacherClasses } from './shared/teacherDirectory'
+import { INTENT_META } from './shared/teacherMeta'
+import { levelText, levelType } from './shared/warningLevel'
 
 // 入场编排：只给卡片加 opacity/transform 渐显；chart-box 高度固定，reveal 不影响 ECharts 初始化尺寸
-const pageRoot = ref(null)
-const { refresh } = useReveal(pageRoot)
+const { pageRoot, queueReveal } = usePageReveal()
 
-function queueReveal() {
-  nextTick(refresh)
-}
-
-const LEVEL_TEXT = { red: '红色', orange: '橙色', yellow: '黄色', none: '正常', unknown: '数据不足' }
-const LEVEL_TYPE = { red: 'danger', orange: 'warning', yellow: 'warning', none: 'success', unknown: 'info' }
 const COLORS = ['#dc2626', '#d97706', '#eab308', '#0d9488', '#64748b']
 const drawerSize = computed(() => (window.innerWidth < 768 ? '100%' : '540px'))
 
-const HISTORY_KEY = 'qh_class_history'
 const className = ref(localStorage.getItem('qh_last_class') || '')
 const term = ref('2025-2026-2')
 const colleges = ref([])
@@ -472,14 +471,12 @@ const loading = ref(false)
 const errorTip = ref('')
 const autoRefresh = ref(false)
 const lastLoadAt = ref(null)
-let timer = null
 const clock = useClock()
 const overview = ref({})
 const warnings = ref({})
 const barRef = ref(null)
 const radarRef = ref(null)
-let barChart = null
-let radarChart = null
+const { charts, chartOf, resizeAll, disposeAll } = createChartRegistry()
 
 const dist = computed(() => warnings.value.distribution || {})
 
@@ -532,19 +529,6 @@ function goOverview() {
   scrollToCard(overviewCard)
 }
 
-// 让常驻的助手抽屉打开并自动发问：ShellLayout 不在本次改动范围，走窗口事件
-function askAI(question) {
-  window.dispatchEvent(new CustomEvent('qh:ask-ai', { detail: { question } }))
-}
-
-const INTENT_META = [
-  { key: '考公', label: '考公', color: '#dc2626' },
-  { key: '考研', label: '考研', color: '#d97706' },
-  { key: '考编', label: '考编', color: '#16a34a' },
-  { key: '就业', label: '就业', color: '#1951c3' },
-  { key: '未填写', label: '未填写', color: '#9aa1ad' }
-]
-
 // 职业目标人数全部来自 /teacher/class-overview，前端只做展示，不做任何推断
 const intentItems = computed(() => {
   const info = overview.value?.career_intent || {}
@@ -575,40 +559,10 @@ const profile = ref({})
 const gapLoading = ref(false)
 const gap = ref({})
 const gapRef = ref(null)
-let gapChart = null
-
-function levelText(level) {
-  return LEVEL_TEXT[level] || level || '-'
-}
-
-function levelType(level) {
-  return LEVEL_TYPE[level] || 'info'
-}
-
-function fmtRate(v) {
-  return v === null || v === undefined ? '-' : `${(Number(v) * 100).toFixed(1)}%`
-}
-
-function rememberClass(name) {
-  if (!name) return
-  const history = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]')
-  const next = [name, ...history.filter((item) => item !== name)].slice(0, 10)
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(next))
-  localStorage.setItem('qh_last_class', name)
-}
 
 // 三级级联：学院 → 专业 → 班级
-const majorOptions = computed(() =>
-  college.value ? majors.value.filter((item) => item.college === college.value) : []
-)
-
-const filteredClasses = computed(() => {
-  let list = classes.value
-  if (college.value) list = list.filter((item) => item.college === college.value)
-  // 一个班可能挂多个专业，只要包含所选专业就算命中
-  if (major.value) list = list.filter((item) => (item.majors || []).includes(major.value))
-  return list
-})
+const { majorOptions, filteredClasses, onCollegeChange, onMajorChange, onClassChange } =
+  useClassCascade({ classes, majors, college, major, className, loadClass })
 
 // 学院/专业取自己那份班级目录（同源数据），不依赖任何前端推断
 const currentClassMeta = computed(() =>
@@ -620,61 +574,27 @@ const currentMajors = computed(() => (currentClassMeta.value?.majors || []).join
 // 班级目录来自后端（本租户可见范围），前端不做任何推断
 async function loadDirectory() {
   try {
-    const { data } = await http.get('/teacher/classes')
-    classes.value = data?.classes || []
-    colleges.value = data?.colleges || []
-    majors.value = data?.majors || []
+    const data = await fetchTeacherClasses({
+      classes, colleges, majors, className, college, major, restoreRemembered: true
+    })
     if (!classes.value.length) {
       ElMessage.warning(data?.note || '当前账号未绑定任何任教班级，请联系管理员配置')
-    }
-    if (!className.value) {
-      const remembered = localStorage.getItem('qh_last_class')
-      const hit = classes.value.find((item) => item.class_name === remembered)
-      className.value = hit ? hit.class_name : (classes.value[0]?.class_name || '')
-      if (hit) {
-        college.value = hit.college
-        major.value = (hit.majors || [])[0] || ''
-      }
     }
   } catch (err) {
     ElMessage.error(err?.response?.data?.detail || '班级目录加载失败')
   }
 }
 
-// 班级选项里的专业标注：单专业直接显示，多专业显示数量
-function majorLabel(item) {
-  const list = item?.majors || []
-  if (!list.length) return '专业未填'
-  return list.length === 1 ? list[0] : `${list.length} 个专业`
-}
-
-// 换学院：专业清空，班级落到该学院第一个班
-function onCollegeChange(value) {
-  major.value = ''
-  const list = value ? filteredClasses.value : classes.value
-  if (!list.some((item) => item.class_name === className.value)) {
-    className.value = list[0]?.class_name || ''
-    rememberClass(className.value)
-    loadClass()
-  }
-}
-
-// 换专业：班级落到该专业第一个班
-function onMajorChange() {
-  const list = filteredClasses.value
-  if (!list.some((item) => item.class_name === className.value)) {
-    className.value = list[0]?.class_name || ''
-    rememberClass(className.value)
-    loadClass()
-  }
+// 统一的「先选班级」闸门：没选就提示并返回空串，调用方据此直接 return
+function requireClass() {
+  const klass = String(className.value || '').trim()
+  if (!klass) ElMessage.warning('请先选择班级')
+  return klass
 }
 
 async function loadClass(reportError = true) {
-  const klass = String(className.value || '').trim()
-  if (!klass) {
-    ElMessage.warning('请先选择班级')
-    return
-  }
+  const klass = requireClass()
+  if (!klass) return
   rememberClass(klass)
   errorTip.value = ''
   try {
@@ -726,25 +646,11 @@ function reset() {
   renderBar()
 }
 
-watch(autoRefresh, (on) => {
-  if (timer) clearInterval(timer)
-  timer = on ? setInterval(loadClass, 30000) : null
-})
-
-function onClassChange() {
-  // 直接选班级时把上级两项补齐，保证三级筛选状态与当前班级一致
-  const meta = classes.value.find((item) => item.class_name === className.value)
-  if (meta) {
-    if (!college.value) college.value = meta.college || ''
-    if (!major.value) major.value = (meta.majors || [])[0] || ''
-  }
-  rememberClass(className.value)
-  loadClass()
-}
+useAutoRefresh(autoRefresh, loadClass)
 
 function renderBar() {
-  if (!barRef.value) return
-  barChart = barChart || echarts.init(barRef.value)
+  const barChart = chartOf('bar', barRef.value)
+  if (!barChart) return
   const labels = ['红色', '橙色', '黄色', '正常', '数据不足']
   const keys = ['red', 'orange', 'yellow', 'none', 'unknown']
   barChart.setOption(
@@ -777,11 +683,8 @@ function thresholdSourceText(source) {
 }
 
 async function openThresholds() {
-  const klass = String(className.value || '').trim()
-  if (!klass) {
-    ElMessage.warning('请先选择班级')
-    return
-  }
+  const klass = requireClass()
+  if (!klass) return
   thresholdDialog.value = true
   thresholdLoading.value = true
   thresholdTip.value = THRESHOLD_TIP
@@ -846,8 +749,8 @@ async function openProfile(row) {
 }
 
 function renderRadar(data) {
-  if (!radarRef.value) return
-  radarChart = radarChart || echarts.init(radarRef.value)
+  const radarChart = chartOf('radar', radarRef.value)
+  if (!radarChart) return
   const dims = data?.dimensions || {}
   const names = { study: '学业', behavior: '行为', interest: '兴趣', ability: '能力' }
   const keys = Object.keys(names)
@@ -922,8 +825,8 @@ async function loadGap() {
 }
 
 function renderGap(data) {
-  if (!gapRef.value) return
-  gapChart = gapChart || echarts.init(gapRef.value)
+  const gapChart = chartOf('gap', gapRef.value)
+  if (!gapChart) return
   const rows = (data?.gaps || []).slice().reverse() // ECharts Y 轴自下而上，反转后顺序与接口一致
   gapChart.setOption(
     {
@@ -963,18 +866,12 @@ function renderGap(data) {
   )
 }
 
-function onResize() {
-  barChart?.resize()
-  radarChart?.resize()
-  gapChart?.resize()
-}
-
 watch(
   () => drawer.value,
   async (opened) => {
     if (opened) {
       await nextTick()
-      radarChart?.resize()
+      charts.radar?.resize()
     }
   }
 )
@@ -983,18 +880,12 @@ onMounted(async () => {
   queueReveal()
   await loadDirectory()
   await loadAll()
-  window.addEventListener('resize', onResize)
+  window.addEventListener('resize', resizeAll)
 })
 
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
-  window.removeEventListener('resize', onResize)
-  barChart?.dispose()
-  radarChart?.dispose()
-  gapChart?.dispose()
-  barChart = null
-  radarChart = null
-  gapChart = null
+  window.removeEventListener('resize', resizeAll)
+  disposeAll()
 })
 </script>
 

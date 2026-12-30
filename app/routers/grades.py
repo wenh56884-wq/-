@@ -5,16 +5,17 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from typing import Any
 
 import pymysql
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 
 from agents import tools
 from agents.tools import ToolContext
 from app.audit import audit_event
 from app.auth import require_student, require_teacher
-from app.config import get_settings
+from app.db_common import http_errors, mysql_conn
 from engine.career_guide import grade_label
 from engine.grades import build_report
 
@@ -33,20 +34,14 @@ _GRADE_SQL = (
 
 
 def _conn() -> pymysql.connections.Connection:
-    s = get_settings()
-    return pymysql.connect(host=s.mysql_host, port=s.mysql_port, user=s.mysql_user,
-                           password=s.mysql_password, database=s.mysql_db,
-                           charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
+    return mysql_conn()
 
 
 def _report(ctx: ToolContext, stu: dict[str, Any]) -> dict[str, Any]:
-    conn = _conn()
-    try:
+    with closing(_conn()) as conn:
         with conn.cursor() as cur:
             cur.execute(_GRADE_SQL, (ctx.tenant_id, int(stu["student_id"])))
             rows = [dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
     student = {k: stu.get(k) for k in
                ("student_no", "name", "major", "class_name", "college", "enroll_year")}
     student["grade"] = grade_label(stu.get("enroll_year"))
@@ -56,10 +51,8 @@ def _report(ctx: ToolContext, stu: dict[str, Any]) -> dict[str, Any]:
 @router.get("/me")
 def my_grades(ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
     """学生本人全部成绩；学号只来自 JWT，不接受任何入参指定他人。"""
-    try:
+    with http_errors():
         stu = tools._resolve_self(ctx, "grades")
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     report = _report(ctx, stu)
     audit_event(tenant_id=ctx.tenant_id, actor_type=ctx.actor_type,
                 actor_id=ctx.student_id, action="grades.view",
@@ -72,10 +65,8 @@ def my_grades(ctx: ToolContext = Depends(require_student)) -> dict[str, Any]:
 def student_grades(student_no: str,
                    ctx: ToolContext = Depends(require_teacher)) -> dict[str, Any]:
     """教师查看学生全部成绩；租户 + 任教范围校验在 tools 层完成。"""
-    try:
+    with http_errors():
         stu = tools._fetch_student(ctx, student_no, "grades")
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     report = _report(ctx, stu)
     audit_event(tenant_id=ctx.tenant_id, actor_type=ctx.actor_type,
                 actor_id=ctx.teacher_id, action="grades.view",
@@ -92,13 +83,9 @@ def class_rank(class_name: str, term: str | None = None,
     取数与计算都在 tools.class_grades_rank（和智能体用的是同一份），
     路由只做鉴权与异常翻译，避免接口和智能体两套口径漂掉。
     """
-    try:
+    # 班级名写错不是越权，按 404 给出候选提示
+    with http_errors(value_status=status.HTTP_404_NOT_FOUND):
         result = tools.class_grades_rank(ctx, class_name, term)
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
-    except ValueError as exc:
-        # 班级名写错不是越权，按 404 给出候选提示
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     audit_event(tenant_id=ctx.tenant_id, actor_type=ctx.actor_type,
                 actor_id=ctx.teacher_id,
                 action="grades.class_rank", target=str(class_name),
